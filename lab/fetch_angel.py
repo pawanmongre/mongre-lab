@@ -17,11 +17,9 @@ IST = timezone(timedelta(hours=5, minutes=30))
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "data")
 
-# Angel One index tokens (spot index)
-INDICES = {
-    "NIFTY":  {"exchange": "NSE", "token": "99926000"},
-    "SENSEX": {"exchange": "BSE", "token": "99919000"},
-}
+# 5-min history: trade wale index + saathi data (VIX, BANKNIFTY). Tokens scrip master se (instruments.py)
+INDICES = ["NIFTY", "SENSEX", "BANKNIFTY", "INDIAVIX"]
+_SESSION = {"sc": None}
 CHUNK_DAYS = 90
 BACKFILL_DAYS = int(os.getenv("BACKFILL_DAYS", "730"))
 
@@ -46,6 +44,8 @@ def need_fetch(path, now):
 
 
 def login():
+    if _SESSION["sc"] is not None:
+        return _SESSION["sc"]
     import pyotp
     from SmartApi import SmartConnect
     k = {v: os.getenv(v) for v in ("ANGEL_API_KEY", "ANGEL_CLIENT_CODE", "ANGEL_PASSWORD", "ANGEL_TOTP_SECRET")}
@@ -56,6 +56,7 @@ def login():
     r = sc.generateSession(k["ANGEL_CLIENT_CODE"], k["ANGEL_PASSWORD"], pyotp.TOTP(k["ANGEL_TOTP_SECRET"]).now())
     if not r or not r.get("status"):
         raise RuntimeError(f"Angel login fail: {r}")
+    _SESSION["sc"] = sc
     return sc
 
 
@@ -95,11 +96,13 @@ def update_all():
         print("data up-to-date, Angel login ki zaroorat nahi")
         return report
     sc = login()
+    import instruments
     for m in todo:
         path = os.path.join(DATA, f"{m}_5m.csv")
         old = pd.read_csv(path, parse_dates=["datetime"]) if os.path.exists(path) else pd.DataFrame()
         start = (old["datetime"].max() + timedelta(minutes=5)) if len(old) else now - timedelta(days=BACKFILL_DAYS)
-        new = fetch_range(sc, INDICES[m]["exchange"], INDICES[m]["token"], start, now)
+        ex, tok = instruments.index_token(m)
+        new = fetch_range(sc, ex, tok, start, now)
         allr = pd.concat([old, new]).drop_duplicates("datetime").sort_values("datetime") if len(new) else old
         if len(allr):
             allr.to_csv(path, index=False)

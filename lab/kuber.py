@@ -76,6 +76,7 @@ def run_paper(res, market, data_path):
         return []
     _, tpath = _paths(res)
     lab.COST_POINTS_PER_TRADE = lab.COST_POINTS.get(market, lab.COST_POINTS_PER_TRADE)
+    lab.CURRENT_MARKET = market
     reports = []
     for d in new_days:
         i = days.index(d)

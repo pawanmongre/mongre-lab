@@ -33,3 +33,13 @@ Only then: CHAMPION → KUBER forward-tests it on new days → YAMA removes it i
 - exact repeat (same logic, any order of conditions) → DUPLICATE, skipped
 - an idea family (same features + operators, any numbers) is closed after 12 variants
 - if BRAHMA keeps hitting closed families → "idea space exhausted" alert on Telegram
+
+## Data the agents can use
+- NIFTY / SENSEX 5-min (2 years, Angel One) + price/volatility/trend indicators:
+  EMA, SMA, RSI, ATR, MACD, Bollinger, ADX, Stochastic, CCI, Williams %R, Supertrend, Z-score, VWAP,
+  opening range, previous-day H/L/C, gap, day position, candle body/wicks, time of day, weekday,
+  15-minute timeframe EMA/RSI, multi-day SMA/high/low
+- INDIA VIX 5-min, BANKNIFTY 5-min (relative strength)
+- Global previous-day moves: S&P 500, Nasdaq, Dow, US 10Y yield, Dollar index, WTI crude, Gold, USD-INR, Nikkei, Hang Seng, BTC
+- Option chain (PCR, max-pain distance, CE/PE OI walls, ATM straddle): recorded hourly from now on;
+  unlocked for BRAHMA after 60 days of history (old option-chain history is not available from Angel)

@@ -75,7 +75,40 @@ ema_N sma_N rsi_N atr_N  macd macd_sig macd_hist
 bbup_N bblo_N  (Bollinger 2sd)   hh_N ll_N (pichhle N bars ka high/low, current bar chhod ke)
 ret_N (N-bar % return)   volsma_N   dayopen  pdh pdl pdc (previous day high/low/close)
 orh_N orl_N (first N bars opening-range high/low; NaN until range complete)
-hhmm = time as number e.g. 1030 for 10:30"""
+hhmm = time as number e.g. 1030 for 10:30 ; mins (minutes since 09:15) ; dow (0=Mon..4=Fri)
+adx_N stoch_N (%K 0-100) cci_N willr_N (-100..0) supert_N (Supertrend line, mult 3) zscore_N ((close-sma)/sd)
+body upwick dnwick (candle points) rangepct (bar range % of close) gap (dayopen vs pdc, %) daypos (0..1 close inside day's range so far)
+htfema_N htfrsi_N (15-minute timeframe, completed bars only) dsma_N dhh_N dll_N (previous N DAYS close-SMA / high / low)
+INDIA VIX: vix (level) vixret_N (N-bar % change) vixpd (previous day close)
+BANKNIFTY: bnfret_N (N-bar % return) relret_N (own ret_N minus BANKNIFTY ret_N)
+GLOBAL (previous day % change, known before Indian open): gspx gndx gdji gtnx gdxy gcrude ggold ginr gnikkei ghsi gbtc"""
+OI_HELP = """OPTION CHAIN (hourly snapshots, as-of): pcr (put/call OI ratio) mpdist (close - max pain, points)
+cewall pewall (distance in points from close to highest CE-OI / PE-OI strike) straddle (ATM CE+PE premium)"""
+
+AUX = {}   # load_aux() bharta hai: BANKNIFTY, INDIAVIX 5m, GLOBAL prev-day returns, OI snapshots
+
+
+def load_aux(data_dir):
+    AUX.clear()
+    for k in ("BANKNIFTY", "INDIAVIX"):
+        p = os.path.join(data_dir, f"{k}_5m.csv")
+        if os.path.exists(p):
+            a = pd.read_csv(p, parse_dates=["datetime"]).drop_duplicates("datetime").set_index("datetime")["close"].astype(float).sort_index()
+            AUX[k] = a
+    gp = os.path.join(data_dir, "GLOBAL_daily.csv")
+    if os.path.exists(gp):
+        AUX["GLOBAL"] = pd.read_csv(gp, parse_dates=["date"]).set_index("date").sort_index()
+    op = os.path.join(data_dir, "OI_snapshots.csv")
+    if os.path.exists(op):
+        AUX["OI"] = pd.read_csv(op, parse_dates=["time_ist"]).sort_values("time_ist")
+    print("AUX:", {k: len(v) for k, v in AUX.items()})
+
+
+def _aux_series(key, dts):
+    a = AUX.get(key)
+    if a is None:
+        return pd.Series(np.nan, index=range(len(dts)))
+    return pd.Series(a.reindex(pd.DatetimeIndex(dts), method="ffill").to_numpy(float))
 
 class Features:
     def __init__(self, df):
@@ -142,9 +175,115 @@ class Features:
             first = col.where(idx < n)
             agg = first.groupby(d["day"]).transform("max" if base == "orh" else "min")
             s = agg.where(idx >= n)          # opening range poora hone se pehle use nahi
+        elif base == "mins":
+            s = (d["dt"].dt.hour * 60 + d["dt"].dt.minute - 555).astype(float)
+        elif base == "dow":
+            s = d["dt"].dt.weekday.astype(float)
+        elif base == "adx":
+            up, dn = h.diff(), -l.diff()
+            pdm = up.where((up > dn) & (up > 0), 0.0)
+            ndm = dn.where((dn > up) & (dn > 0), 0.0)
+            tr = pd.concat([h - l, (h - c.shift()).abs(), (l - c.shift()).abs()], axis=1).max(axis=1)
+            atrw = tr.ewm(alpha=1 / n, adjust=False).mean()
+            pdi = 100 * pdm.ewm(alpha=1 / n, adjust=False).mean() / atrw
+            ndi = 100 * ndm.ewm(alpha=1 / n, adjust=False).mean() / atrw
+            dx = 100 * (pdi - ndi).abs() / (pdi + ndi).replace(0, np.nan)
+            s = dx.ewm(alpha=1 / n, adjust=False).mean()
+        elif base == "stoch":
+            lo, hi = l.rolling(n).min(), h.rolling(n).max()
+            s = 100 * (c - lo) / (hi - lo).replace(0, np.nan)
+        elif base == "willr":
+            lo, hi = l.rolling(n).min(), h.rolling(n).max()
+            s = -100 * (hi - c) / (hi - lo).replace(0, np.nan)
+        elif base == "cci":
+            tp = (h + l + c) / 3
+            ma = tp.rolling(n).mean()
+            md = (tp - ma).abs().rolling(n).mean()
+            s = (tp - ma) / (0.015 * md.replace(0, np.nan))
+        elif base == "zscore":
+            s = (c - c.rolling(n).mean()) / c.rolling(n).std().replace(0, np.nan)
+        elif base == "supert":
+            tr = pd.concat([h - l, (h - c.shift()).abs(), (l - c.shift()).abs()], axis=1).max(axis=1)
+            at = tr.ewm(alpha=1 / n, adjust=False).mean().to_numpy(float)
+            hl2 = ((h + l) / 2).to_numpy(float); cc = c.to_numpy(float)
+            ub, lb = hl2 + 3 * at, hl2 - 3 * at
+            st = np.full(len(cc), np.nan); fu, fl, trend = ub.copy(), lb.copy(), 1
+            for i in range(1, len(cc)):
+                fu[i] = ub[i] if (ub[i] < fu[i - 1] or cc[i - 1] > fu[i - 1]) else fu[i - 1]
+                fl[i] = lb[i] if (lb[i] > fl[i - 1] or cc[i - 1] < fl[i - 1]) else fl[i - 1]
+                if trend == 1 and cc[i] < fl[i]:
+                    trend = -1
+                elif trend == -1 and cc[i] > fu[i]:
+                    trend = 1
+                st[i] = fl[i] if trend == 1 else fu[i]
+            s = pd.Series(st)
+        elif base == "body":
+            s = (c - d["open"]).abs()
+        elif base == "upwick":
+            s = h - np.maximum(c, d["open"])
+        elif base == "dnwick":
+            s = np.minimum(c, d["open"]) - l
+        elif base == "rangepct":
+            s = (h - l) / c * 100
+        elif base == "gap":
+            pdcv = d["day"].map(g["close"].last().shift(1))
+            s = (g["open"].transform("first") / pdcv - 1) * 100
+        elif base == "daypos":
+            hi, lo = g["high"].cummax(), g["low"].cummin()
+            s = (c - lo) / (hi - lo).replace(0, np.nan)
+        elif base in ("htfema", "htfrsi"):
+            mins = d["dt"].dt.hour * 60 + d["dt"].dt.minute - 555
+            done = ((mins + 5) % 15 == 0)
+            cl = c[done]
+            if base == "htfema":
+                v = cl.ewm(span=n, adjust=False).mean()
+            else:
+                dl = cl.diff()
+                up = dl.clip(lower=0).ewm(alpha=1 / n, adjust=False).mean()
+                dn = (-dl.clip(upper=0)).ewm(alpha=1 / n, adjust=False).mean()
+                v = 100 - 100 / (1 + up / dn.replace(0, np.nan))
+            s = pd.Series(np.nan, index=d.index); s[done] = v; s = s.ffill()
+        elif base in ("dsma", "dhh", "dll"):
+            daily = g.agg(H=("high", "max"), L=("low", "min"), C=("close", "last"))
+            col = {"dsma": daily["C"].rolling(n).mean(), "dhh": daily["H"].rolling(n).max(),
+                   "dll": daily["L"].rolling(n).min()}[base].shift(1)
+            s = d["day"].map(col)
+        elif base == "vix":
+            s = _aux_series("INDIAVIX", d["dt"])
+        elif base == "vixret":
+            v = _aux_series("INDIAVIX", d["dt"]); s = v.pct_change(n) * 100
+        elif base == "vixpd":
+            v = _aux_series("INDIAVIX", d["dt"])
+            last = v.groupby(d["day"].values).last().shift(1)
+            s = pd.Series(d["day"].map(last).to_numpy(float))
+        elif base in ("bnfret", "relret"):
+            b = _aux_series("BANKNIFTY", d["dt"]).pct_change(n) * 100
+            s = b if base == "bnfret" else pd.Series((c.pct_change(n) * 100).to_numpy(float)) - b
+        elif base in ("gspx", "gndx", "gdji", "gtnx", "gdxy", "gcrude", "ggold", "ginr", "gnikkei", "ghsi", "gbtc"):
+            gdf = AUX.get("GLOBAL")
+            if gdf is None or base not in gdf.columns:
+                s = pd.Series(np.nan, index=d.index)
+            else:
+                r = (gdf[base].dropna().pct_change() * 100).dropna()
+                days = pd.to_datetime(pd.Series(sorted(d["day"].unique())))
+                pos = r.index.searchsorted(days, side="left") - 1
+                mp = {dd.date(): (float(r.iloc[i]) if i >= 0 else np.nan) for dd, i in zip(days, pos)}
+                s = d["day"].map(mp).astype(float)
+        elif base in ("pcr", "mpdist", "cewall", "pewall", "straddle"):
+            oi = AUX.get("OI")
+            mk = globals().get("CURRENT_MARKET", "NIFTY")
+            if oi is None or not len(oi):
+                s = pd.Series(np.nan, index=d.index)
+            else:
+                o = oi[oi["market"] == mk][["time_ist", "pcr_oi", "maxpain", "ce_wall", "pe_wall", "straddle"]]
+                left = pd.DataFrame({"t": d["dt"] + pd.Timedelta(minutes=5), "c": c})
+                mm = pd.merge_asof(left.sort_values("t"), o.rename(columns={"time_ist": "t"}).sort_values("t"),
+                                   on="t", direction="backward", tolerance=pd.Timedelta(hours=2)).set_index(left.sort_values("t").index).sort_index()
+                s = {"pcr": mm["pcr_oi"], "mpdist": mm["c"] - mm["maxpain"], "cewall": mm["ce_wall"] - mm["c"],
+                     "pewall": mm["c"] - mm["pe_wall"], "straddle": mm["straddle"]}[base]
         else:
             raise ValueError(f"unknown feature {name}")
-        arr = s.to_numpy(dtype=float)
+        arr = np.asarray(s, dtype=float)
         self.cache[name] = arr
         return arr
 
@@ -362,8 +501,18 @@ STYLES = [
     "TREND: momentum/trend-continuation (EMA/MACD alignment, breakouts of hh_N/ll_N, VWAP side).",
     "MEAN-REVERSION: fade stretched moves (RSI extremes, Bollinger touches, distance from VWAP) with tight time exits.",
     "LEVELS: opening range (orh_N/orl_N), previous-day pdh/pdl/pdc, dayopen reactions, time-of-day (hhmm) filters.",
-    "REGIME-ADAPTIVE: combine a regime filter (e.g. close vs sma_N, atr_N vs threshold, ret_N) with an entry trigger so the rule switches off in hostile conditions.",
+    "REGIME-ADAPTIVE: combine a regime filter (vix level, adx_N, close vs dsma_N, htfema_N) with an entry trigger so the rule switches off in hostile conditions.",
+    "INTERMARKET: use overnight global moves (gspx, gndx, gcrude, ginr, gdxy...), INDIA VIX and BANKNIFTY relative strength (relret_N) to decide direction or permission to trade.",
 ]
+
+
+OI_MIN_DAYS = int(os.getenv("OI_MIN_DAYS", "60"))
+
+
+def feature_help():
+    oi = AUX.get("OI")
+    days = oi["time_ist"].dt.date.nunique() if oi is not None and len(oi) else 0
+    return FEATURE_HELP + ("\n" + OI_HELP if days >= OI_MIN_DAYS else "")
 
 
 def gen_sys(market, rnd=0):
@@ -377,7 +526,8 @@ Speak ONLY compact JSON ("neuralese"), no prose outside JSON:
  "hypothesis":"<=25 words: WHY this edge should survive every condition",
  "hi":"<=20 words Hindi summary for the human"}}
 ops: > < xup xdn . lhs/rhs = feature name or number. Conditions in a list are AND-ed. Max 4 per side.
-Features: {FEATURE_HELP}
+Features: {feature_help()}
+Use cross-market (VIX, BANKNIFTY, GLOBAL) and higher-timeframe features as regime filters where useful.
 Context you receive: "recent" = last attempts with the conditions where they FAILED; "families" = idea families already
 tried with counts; "closed" = families that are exhausted (forbidden). Pick an UNTRIED family or a clear fix for the
 failures. Round, common parameter values only (no curve-fitting)."""
@@ -447,8 +597,9 @@ def _compact(h):
 
 def run_rounds(market, data_path, outdir, provider="anthropic", rounds=1, time_budget_s=150, on_event=None):
     import falsify
-    global COST_POINTS_PER_TRADE
+    global COST_POINTS_PER_TRADE, CURRENT_MARKET
     COST_POINTS_PER_TRADE = COST_POINTS.get(market, COST_POINTS_PER_TRADE)
+    CURRENT_MARKET = market
     os.makedirs(outdir, exist_ok=True)
     out_csv, state_path = os.path.join(outdir, RESULTS_FILE), os.path.join(outdir, STATE_FILE)
     t0 = time.time()

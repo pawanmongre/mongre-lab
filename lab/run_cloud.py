@@ -17,7 +17,9 @@ import requests
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import strategy_lab as lab
 import fetch_angel
+import global_data
 import kuber
+import oi_collector
 
 ROOT = lab.ROOT
 RES = os.path.join(ROOT, "results")
@@ -152,6 +154,8 @@ def daily_summary(meta):
             top = pd.Series(allf).value_counts().head(5)
             lines.append("  Sabse zyada kahan haarte hain: " + ", ".join(f"{k} ({v})" for k, v in top.items()))
         lines.append(f"  AI kharcha aaj ${t['cost_usd'].sum():.4f}, kul ${a['cost_usd'].sum():.4f}")
+    lines.append(f"\nOption-chain recorder: {oi_collector.days_collected()} din ka OI/PCR jama "
+                 f"(BRAHMA ko {lab.OI_MIN_DAYS} din par milega)")
     pf = kuber.load_portfolio(RES)
     lines.append(f"\nKUBER portfolio: NIFTY {len(pf.get('NIFTY', []))}, SENSEX {len(pf.get('SENSEX', []))} CHAMPION")
     tg("\n".join(lines))
@@ -182,6 +186,13 @@ def main():
         if meta.get("last_fetch_error_day") != d:
             tg(f"⚠ MONGRE LAB: Angel data fetch fail — purane data se kaam chal raha hai.\n{str(e)[:300]}")
             meta["last_fetch_error_day"] = d
+    for name, fn in (("global", lambda: global_data.update()),
+                     ("oi", lambda: oi_collector.snapshot(fetch_angel.login()) if oi_collector.market_open(now_ist()) else "market band")):
+        try:
+            print(f"{name}:", fn())
+        except Exception as e:
+            print(f"{name} fail:", e)
+    lab.load_aux(os.path.join(ROOT, "data"))
     try:
         kuber_yama()
     except Exception:
