@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
+MISSION: see MISSION.md
 MONGRE STRATEGY LAB  (cloud edition)  —  BRAHMA (logic banata hai) + SHUKRA (kamiyan dhundta hai)
 Indian market only: NIFTY 50 + SENSEX, 5-minute spot data.
 
@@ -50,13 +51,22 @@ def load_data(path):
     return df[["dt", "day", "hhmm", "open", "high", "low", "close", "volume"]]
 
 
-def split_by_days(df):
+def split_by_days(df, fixed=None):
+    """Pehli baar 50/25/25 se TRAIN/VAL/HOLDOUT ki taarikh tay hoti hai aur phir HAMESHA wahi rehti hai
+    (fixed dict state me save hota hai). Holdout ke baad aane wala naya data lab ko nahi milta — wo KUBER
+    ke forward test ke liye hai. Isse holdout kabhi 'leak' nahi hota."""
     days = sorted(df["day"].unique())
-    n = len(days)
-    a, b = int(n * 0.50), int(n * 0.75)
-    sets = {"train": days[:a], "val": days[a:b], "hold": days[b:]}
-    return {k: df[df["day"].isin(v)].reset_index(drop=True) for k, v in sets.items()}, \
-           {k: (str(v[0]), str(v[-1]), len(v)) for k, v in sets.items() if v}
+    if not fixed:
+        n = len(days)
+        a, b = int(n * 0.50), int(n * 0.75)
+        fixed = {"train_end": str(days[a - 1]), "val_end": str(days[b - 1]), "hold_end": str(days[-1])}
+    ds = df["day"].astype(str)
+    sets = {"train": df[ds <= fixed["train_end"]],
+            "val": df[(ds > fixed["train_end"]) & (ds <= fixed["val_end"])],
+            "hold": df[(ds > fixed["val_end"]) & (ds <= fixed["hold_end"])]}
+    sets = {k: v.reset_index(drop=True) for k, v in sets.items()}
+    ranges = {k: (str(v["day"].iloc[0]), str(v["day"].iloc[-1]), int(v["day"].nunique())) for k, v in sets.items() if len(v)}
+    return sets, ranges, fixed
 
 # ───────────────────────── FEATURE ENGINE ─────────────────────────
 # Allowed feature names (agents sirf yahi use kar sakte hain):
@@ -270,6 +280,7 @@ def hard_checks(tr, va):
 PRICE_IN  = float(os.getenv("LAB_PRICE_IN_PER_M", "0.10"))   # $ per 1M input tokens  (claude-haiku-5-5, prompt <=100K)
 PRICE_OUT = float(os.getenv("LAB_PRICE_OUT_PER_M", "0.50"))  # $ per 1M output tokens
 MONTHLY_BUDGET_USD = float(os.getenv("MONTHLY_BUDGET_USD", "2.00"))
+FAMILY_CAP = int(os.getenv("FAMILY_CAP", "12"))   # ek hi "idea family" ke itne variant ke baad family band
 
 
 def llm_call(provider, system, user):
@@ -299,52 +310,88 @@ def parse_json(text):
     return json.loads(text[a:b + 1])
 
 
-STYLES = [
-    "TREND: momentum/trend-continuation ideas (EMA/MACD alignment, breakouts of hh_N/ll_N, VWAP side).",
-    "MEAN-REVERSION: fade stretched moves (RSI extremes, Bollinger band touches, distance from VWAP) with tight time exits.",
-    "LEVELS: opening-range (orh_N/orl_N), previous-day high/low/close (pdh/pdl/pdc), dayopen reactions and time-of-day (hhmm) filters.",
-]
-
-
 def ask_json(provider, system, user):
     """AI se JSON. Toota JSON aaye to ek baar galti bata kar dobara maangta hai. returns (obj, in_tok, out_tok)"""
     txt, a, b = llm_call(provider, system, user)
     try:
         return parse_json(txt), a, b
     except Exception as e:
-        print("  JSON toota, dobara maang rahe hain:", e, "|", txt[:300].replace("\n", " "))
+        print("  JSON toota, dobara maang rahe hain:", e)
         fix = (user + "\n\nYOUR PREVIOUS OUTPUT WAS INVALID JSON (" + str(e) + "). Return ONLY valid minified JSON. "
                "Escape any double quotes inside strings; keep Hindi text short; no markdown.")
         txt2, a2, b2 = llm_call(provider, system, fix)
         return parse_json(txt2), a + a2, b + b2
 
+# ───────────────────────── NO-REPEAT: canonical spec + idea family ─────────────────────────
+def canonical(spec):
+    s = {"side": spec.get("side", "both")}
+    for side in ("long_entry", "short_entry"):
+        if s["side"] in ("both", side.split("_")[0]) and spec.get(side):
+            conds = [[str(c[0]) if not isinstance(c[0], (int, float)) else round(float(c[0]), 3), str(c[1]),
+                      str(c[2]) if not isinstance(c[2], (int, float)) else round(float(c[2]), 3)] for c in spec[side]]
+            s[side] = sorted(conds, key=lambda c: json.dumps(c))
+    for k, d in (("atr_len", 14), ("sl_atr", 1.5), ("tp_atr", 3.0), ("max_bars", 12)):
+        s[k] = round(float(spec.get(k, d)), 3)
+    s["session"] = list(spec.get("session", ["09:20", "15:00"]))
+    s["eod_exit"] = spec.get("eod_exit", "15:20")
+    return s
+
+
+def family(spec):
+    """Numbers hata kar idea ki 'jaati': kaunse features, kaunse operator, kaunsi side."""
+    def b(x):
+        return "#" if isinstance(x, (int, float)) else re.sub(r"_\d+$", "", str(x))
+    parts = [spec.get("side", "both")]
+    for side in ("long_entry", "short_entry"):
+        c = canonical(spec).get(side)
+        if c:
+            parts.append(side[0].upper() + ":" + "&".join(sorted({f"{b(x[0])}{x[1]}{b(x[2])}" for x in c})))
+    return "|".join(parts)
+
+
+def spec_hash(spec):
+    return hashlib.md5(json.dumps(canonical(spec), sort_keys=True).encode()).hexdigest()[:10]
+
+# ───────────────────────── PROMPTS ─────────────────────────
+MISSION = ("MISSION: find an intraday rule set that stays profitable after costs under EVERY market condition — "
+           "every quarter, every weekday (incl. expiry days), trend-up / trend-down / sideways days, low / mid / high "
+           "volatility days, at DOUBLE trading cost, and when each parameter is moved +-20%. Never repeat an idea. "
+           "Keep searching until such a rule set is found.")
+
+STYLES = [
+    "TREND: momentum/trend-continuation (EMA/MACD alignment, breakouts of hh_N/ll_N, VWAP side).",
+    "MEAN-REVERSION: fade stretched moves (RSI extremes, Bollinger touches, distance from VWAP) with tight time exits.",
+    "LEVELS: opening range (orh_N/orl_N), previous-day pdh/pdl/pdc, dayopen reactions, time-of-day (hhmm) filters.",
+    "REGIME-ADAPTIVE: combine a regime filter (e.g. close vs sma_N, atr_N vs threshold, ret_N) with an entry trigger so the rule switches off in hostile conditions.",
+]
+
 
 def gen_sys(market, rnd=0):
     style = STYLES[rnd % len(STYLES)]
-    return f"""You are BRAHMA, a quant strategy generator for {market} 5-minute intraday SPOT data (Indian market, IST).
+    return f"""You are BRAHMA, an inventor of trading logic for {market} 5-minute intraday SPOT data (Indian market, IST).
+{MISSION}
 This round your thinking style is -> {style}
-Speak ONLY in compact machine JSON ("neuralese"). No prose outside JSON.
-Output schema:
+Speak ONLY compact JSON ("neuralese"), no prose outside JSON:
 {{"spec":{{"side":"long|short|both","long_entry":[[lhs,op,rhs],...],"short_entry":[[lhs,op,rhs],...],
   "atr_len":14,"sl_atr":1.5,"tp_atr":3.0,"max_bars":12,"session":["09:20","15:00"],"eod_exit":"15:20"}},
- "hypothesis":"<=25 words: WHY this edge should exist (market behaviour)",
+ "hypothesis":"<=25 words: WHY this edge should survive every condition",
  "hi":"<=20 words Hindi summary for the human"}}
-ops: > < xup xdn . lhs/rhs = feature name or number. Conditions inside a list are AND-ed.
+ops: > < xup xdn . lhs/rhs = feature name or number. Conditions in a list are AND-ed. Max 4 per side.
 Features: {FEATURE_HELP}
-Rules: max 4 conditions per side; parameters must be round/common (avoid 13.7-style curve fitting);
-every new spec must address the critic's top flaws OR be a genuinely new market idea;
-do not repeat any spec listed in "recent"."""
+Context you receive: "recent" = last attempts with the conditions where they FAILED; "families" = idea families already
+tried with counts; "closed" = families that are exhausted (forbidden). Pick an UNTRIED family or a clear fix for the
+failures. Round, common parameter values only (no curve-fitting)."""
 
 
-CRIT_SYS = """You are SHUKRA, an adversarial risk auditor. Your only job: find weaknesses.
-You get a strategy spec, its TRAIN and VALIDATION metrics (index points, after costs), a P&L breakdown,
-and automatic rule-check flags. Look for: overfitting, look-ahead, regime dependence, too few trades,
-profit concentrated in few days/hours, one-sided bias, SL/TP asymmetry, cost sensitivity,
-options-translation risk (spot points != option premium; theta, IV crush, spread), expiry-day behaviour, slippage.
-Speak ONLY compact JSON ("neuralese"):
-{"flaws":[{"t":"TYPE","d":"<=20 words","sev":1-5},...],"verdict":"REJECT|IMPROVE|PROMISING",
- "fix":"<=30 words concrete instruction for BRAHMA","hi":"<=25 words Hindi summary for the human"}
-Never call anything safe or guaranteed. PROMISING only if validation is positive with >=20 trades."""
+CRIT_SYS = """You are SHUKRA, the prosecutor. Your job is to PROVE the logic wrong.
+You get: the logic, its TRAIN/VALIDATION metrics (index points after costs), and PARASHURAM's attack report:
+net points and trade count per quarter, weekday, trend regime (UP/DOWN/SIDEWAYS), volatility regime, at double cost,
+and for +-20% parameter neighbours (NB*). A condition FAILS if net<=0 or trades<5.
+Explain the root cause of the failures in market terms, name the conditions this idea can never handle, and give
+BRAHMA ONE concrete next move (a fix, or abandon this family and try a specific different one).
+Speak ONLY compact JSON: {"flaws":[{"t":"TYPE","d":"<=20 words","sev":1-5},...],"never":["condition",...],
+ "fix":"<=30 words instruction for BRAHMA","hi":"<=25 words Hindi summary for the human"}
+Never call anything safe or guaranteed."""
 
 # ──────────────── MOCK agents (bina API ke pipeline test karne ke liye) ────────────────
 def mock_gen(rnd):
@@ -355,23 +402,24 @@ def mock_gen(rnd):
                      "atr_len": 14, "sl_atr": random.choice([1.0, 1.5, 2.0]), "tp_atr": random.choice([2.0, 3.0]),
                      "max_bars": random.choice([6, 12, 24]), "session": ["09:20", "14:45"], "eod_exit": "15:20"},
             "hypothesis": "trend continuation after EMA cross aligned with VWAP",
-            "hi": f"EMA {f}/{s} cross + VWAP filter (mock round {rnd})"}
+            "hi": f"EMA {f}/{s} cross + VWAP filter (mock {rnd})"}
 
 
-def mock_crit(hard):
-    return {"flaws": [{"t": t, "d": d, "sev": s} for t, d, s in hard] or
-            [{"t": "REGIME", "d": "sirf ek market phase ka data", "sev": 3}],
-            "verdict": "REJECT" if any(s == 5 for _, _, s in hard) else "IMPROVE",
-            "fix": "add trend filter, test other session window", "hi": "mock critic output"}
+def mock_crit():
+    return {"flaws": [{"t": "REGIME", "d": "sideways dino me fail", "sev": 4}], "never": ["SIDEWAYS"],
+            "fix": "add regime filter", "hi": "mock critic"}
 
 # ───────────────────────── TABLE ─────────────────────────
-COLUMNS = ["round", "time_ist", "market", "spec_hash", "verdict", "score_val",
-           "brahma_hindi", "hypothesis", "shukra_hindi", "top_flaws", "fix_for_next",
+COLUMNS = ["round", "time_ist", "market", "spec_hash", "family", "verdict",
+           "attacks_passed", "attacks_total", "failed_conditions",
+           "brahma_hindi", "hypothesis", "shukra_hindi", "shukra_never", "fix_for_next",
            "tr_trades", "tr_net_pts", "tr_win%", "tr_pf", "tr_exp", "tr_mdd",
            "val_trades", "val_net_pts", "val_win%", "val_pf", "val_exp", "val_mdd",
-           "hold_trades", "hold_net_pts", "hold_win%", "hold_pf",
-           "in_tokens", "out_tokens", "cost_usd",
-           "neuralese_spec", "neuralese_critic"]
+           "hold_checked", "hold_passed", "hold_total", "hold_trades", "hold_net_pts",
+           "in_tokens", "out_tokens", "cost_usd", "neuralese_spec", "neuralese_attack"]
+RESULTS_FILE = "hunt_results.csv"
+STATE_FILE = "hunt_state.json"
+VERDICT_RANK = {"DUPLICATE": -1, "CLOSED_FAMILY": -1, "REJECT": 0, "WEAK": 1, "SURVIVOR": 2, "CHAMPION": 3}
 
 
 def append_row(out_csv, row):
@@ -381,119 +429,134 @@ def append_row(out_csv, row):
 
 def write_xlsx(out_csv, out_xlsx):
     allr = pd.read_csv(out_csv, encoding="utf-8-sig")
-    lb = allr[(allr["val_trades"] >= 20) & (allr["verdict"] != "REJECT")].sort_values("score_val", ascending=False).head(25)
+    allr["_r"] = allr["verdict"].map(VERDICT_RANK).fillna(-1)
+    allr["_p"] = allr["attacks_passed"] / allr["attacks_total"].replace(0, np.nan)
+    lb = allr[allr["_r"] >= 1].sort_values(["_r", "_p", "val_net_pts"], ascending=False).head(50)
+    fam = allr.groupby("family").agg(tries=("round", "count"), best_pass=("_p", "max"),
+                                     best_verdict=("_r", "max")).sort_values("tries", ascending=False).reset_index()
     with pd.ExcelWriter(out_xlsx, engine="openpyxl") as xw:
-        allr.to_excel(xw, sheet_name="ALL_ROUNDS", index=False)
-        lb.to_excel(xw, sheet_name="LEADERBOARD", index=False)
+        allr.drop(columns=["_r", "_p"]).to_excel(xw, sheet_name="ALL_ROUNDS", index=False)
+        lb.drop(columns=["_r", "_p"]).to_excel(xw, sheet_name="LEADERBOARD", index=False)
+        fam.to_excel(xw, sheet_name="IDEA_FAMILIES", index=False)
     return lb
 
-
-def score(va):
-    if va["n"] == 0:
-        return -999.0
-    return round(va["exp"] * np.sqrt(va["n"]) - 0.05 * va["mdd"], 3)
+# ───────────────────────── HUNT (N rounds, time budget ke andar) ─────────────────────────
+def _compact(h):
+    return {"spec": h["spec"], "v": h["v"], "fail": h["fail"][:12], "fix": h.get("fix")}
 
 
-def spec_hash(spec):
-    return hashlib.md5(json.dumps(spec, sort_keys=True).encode()).hexdigest()[:10]
-
-# ───────────────────────── RUN (N rounds, time budget ke andar) ─────────────────────────
-def run_rounds(market, data_path, outdir, provider="anthropic", rounds=1, time_budget_s=150, on_promising=None):
+def run_rounds(market, data_path, outdir, provider="anthropic", rounds=1, time_budget_s=150, on_event=None):
+    import falsify
     global COST_POINTS_PER_TRADE
     COST_POINTS_PER_TRADE = COST_POINTS.get(market, COST_POINTS_PER_TRADE)
     os.makedirs(outdir, exist_ok=True)
-    out_csv, state_path = os.path.join(outdir, "lab_results.csv"), os.path.join(outdir, "lab_state.json")
+    out_csv, state_path = os.path.join(outdir, RESULTS_FILE), os.path.join(outdir, STATE_FILE)
     t0 = time.time()
-    df = load_data(data_path)
-    parts, ranges = split_by_days(df)
-    print(f"[{market}] DATA:", {k: f"{a} -> {b} ({n} din)" for k, (a, b, n) in ranges.items()})
-    if ranges.get("train", (0, 0, 0))[2] < 40:
-        print("CHETAVANI: train me 40 se kam din — results bharosemand nahi.")
-
     st = json.load(open(state_path, encoding="utf-8")) if os.path.exists(state_path) else \
-        {"round": 0, "history": [], "tried": [], "spend": {}}
+        {"round": 0, "history": [], "tried": [], "families": {}, "split": None, "spend": {}, "closed_streak": 0}
+    df = load_data(data_path)
+    parts, ranges, st["split"] = split_by_days(df, st.get("split"))
+    tv = pd.concat([parts["train"], parts["val"]]).reset_index(drop=True)
+    print(f"[{market}] DATA:", {k: f"{a} -> {b} ({n} din)" for k, (a, b, n) in ranges.items()})
     month = datetime.now(IST).strftime("%Y-%m")
     st.setdefault("spend", {}).setdefault(month, 0.0)
-    done = 0
+    events, done = [], 0
     while done < rounds:
         if time.time() - t0 > time_budget_s:
             print("time budget khatam — agla round agle run me"); break
         if provider != "mock" and st["spend"][month] >= MONTHLY_BUDGET_USD:
-            print(f"MONTHLY_BUDGET_USD ${MONTHLY_BUDGET_USD} poora ({st['spend'][month]:.4f}) — AI call band"); break
+            print(f"MONTHLY_BUDGET_USD ${MONTHLY_BUDGET_USD} poora — AI call band"); break
         done += 1
         st["round"] += 1
         rnd = st["round"]
         tin = tout = 0
         try:
-            ctx = {"market": market, "round": rnd, "recent": st["history"][-HISTORY_FOR_AGENTS:]}
+            fams = st["families"]
+            closed = [f for f, c in fams.items() if c >= FAMILY_CAP]
+            top = dict(sorted(fams.items(), key=lambda x: -x[1])[:40])
+            ctx = {"market": market, "round": rnd, "recent": [_compact(h) for h in st["history"][-8:]],
+                   "families": top, "closed": closed[-60:]}
             if provider == "mock":
                 g = mock_gen(rnd)
             else:
                 g, a, b = ask_json(provider, gen_sys(market, rnd), json.dumps(ctx, ensure_ascii=False, separators=(",", ":")))
                 tin += a; tout += b
             spec = g["spec"]
-            h = spec_hash(spec)
-            if h in st["tried"]:
-                print(f"[{market} {rnd}] duplicate spec {h} — skip")
-                st["spend"][month] += (tin * PRICE_IN + tout * PRICE_OUT) / 1e6
+            h, fam = spec_hash(spec), family(spec)
+            cost = lambda: round((tin * PRICE_IN + tout * PRICE_OUT) / 1e6, 6)
+            # ---- no repeat ----
+            if h in st["tried"] or fams.get(fam, 0) >= FAMILY_CAP:
+                v = "DUPLICATE" if h in st["tried"] else "CLOSED_FAMILY"
+                st["closed_streak"] = st.get("closed_streak", 0) + 1
+                st["spend"][month] = round(st["spend"][month] + cost(), 6)
+                st["history"].append({"spec": spec, "v": v, "fail": ["already tried — pick a NEW family"], "fix": None})
+                print(f"[{market} {rnd}] {v} {fam} — skip")
+                if st["closed_streak"] in (20, 100, 500):
+                    events.append(("EXHAUSTED", market, {"streak": st["closed_streak"], "families": len(fams)}))
                 continue
+            st["closed_streak"] = 0
+            st["tried"].append(h)
+            fams[fam] = fams.get(fam, 0) + 1
 
-            tr_tr, tr = backtest(parts["train"], spec)
-            va_tr, va = backtest(parts["val"], spec)
-            _, ho = backtest(parts["hold"], spec)          # agents ko KABHI nahi dikhaya jaata
+            # ---- core backtest ----
+            _, tr = backtest(parts["train"], spec)
+            _, va = backtest(parts["val"], spec)
             hard = hard_checks(tr, va)
+            atk = falsify.attack(tv, spec)                       # PARASHURAM (train+val only)
+            verdict = "REJECT" if any(s == 5 for _, _, s in hard) else ("WEAK" if atk["failed"] else "SURVIVOR")
+            hold = {"checked": False, "passed": 0, "total": 0, "n": 0, "net": 0.0, "failed": []}
+            if verdict == "SURVIVOR":                              # holdout sirf yahan, aur agents ko nahi dikhta
+                ha = falsify.attack(parts["hold"], spec)
+                hold = {"checked": True, "passed": ha["passed"], "total": ha["total"], "n": ha["n"],
+                        "net": ha["net"], "failed": ha["failed"]}
+                if not ha["failed"]:
+                    verdict = "CHAMPION"
 
+            # ---- SHUKRA ----
             cin = {"market": market, "spec": spec, "hypothesis": g.get("hypothesis"), "train": tr, "val": va,
-                   "train_breakdown": breakdown(tr_tr), "val_breakdown": breakdown(va_tr),
-                   "auto_flags": [{"t": t, "d": d, "sev": s} for t, d, s in hard],
+                   "rule_flags": [{"t": t, "d": d} for t, d, _ in hard],
+                   "attack": {"passed": atk["passed"], "total": atk["total"], "failed": atk["failed"], "detail": atk["detail"]},
                    "cost_pts_per_trade": COST_POINTS_PER_TRADE}
             if provider == "mock":
-                c = mock_crit(hard)
+                c = mock_crit()
             else:
                 c, a, b = ask_json(provider, CRIT_SYS, json.dumps(cin, ensure_ascii=False, separators=(",", ":")))
                 tin += a; tout += b
-            flaws = c.get("flaws", [])
-            have = {f.get("t") for f in flaws}
-            flaws += [{"t": t, "d": d, "sev": s} for t, d, s in hard if t not in have]
-            if any(s == 5 for _, _, s in hard):
-                c["verdict"] = "REJECT"
-            c["flaws"] = sorted(flaws, key=lambda x: -int(x.get("sev", 0) or 0))
-            top = " | ".join(f"{f.get('t')}({f.get('sev')}): {f.get('d')}" for f in c["flaws"][:4])
-            cost = round((tin * PRICE_IN + tout * PRICE_OUT) / 1e6, 6)
-            st["spend"][month] = round(st["spend"][month] + cost, 6)
-
-            row = [rnd, datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S"), market, h, c.get("verdict"), score(va),
-                   g.get("hi"), g.get("hypothesis"), c.get("hi"), top, c.get("fix"),
+            cst = cost()
+            st["spend"][month] = round(st["spend"][month] + cst, 6)
+            fails = [f"{t}: {d}" for t, d, _ in hard] + atk["failed"]
+            row = [rnd, datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S"), market, h, fam, verdict,
+                   atk["passed"], atk["total"], " ".join(atk["failed"])[:500],
+                   g.get("hi"), g.get("hypothesis"), c.get("hi"), ", ".join(map(str, c.get("never", []) or []))[:200], c.get("fix"),
                    tr["n"], tr["net"], tr["win"], tr["pf"], tr["exp"], tr["mdd"],
                    va["n"], va["net"], va["win"], va["pf"], va["exp"], va["mdd"],
-                   ho["n"], ho["net"], ho["win"], ho["pf"],
-                   tin, tout, cost,
-                   json.dumps(spec, separators=(",", ":")),
-                   json.dumps({"flaws": c["flaws"], "v": c.get("verdict")}, separators=(",", ":"), ensure_ascii=False)]
+                   hold["checked"], hold["passed"], hold["total"], hold["n"], hold["net"],
+                   tin, tout, cst, json.dumps(spec, separators=(",", ":")),
+                   json.dumps(atk["detail"], separators=(",", ":"))]
             append_row(out_csv, row)
-
-            st["tried"].append(h)
-            st["tried"] = st["tried"][-5000:]
-            st["history"].append({"r": rnd, "spec": spec, "train": tr, "val": va,
-                                  "critic": {"v": c.get("verdict"), "flaws": c["flaws"][:5], "fix": c.get("fix")}})
-            st["history"] = st["history"][-60:]
-            print(f"[{market} {rnd}] {h} {c.get('verdict')} train {tr['n']}t {tr['net']:+.2f} | "
-                  f"val {va['n']}t {va['net']:+.2f} | score {score(va)} | {tin}+{tout} tok ${cost}")
-            if c.get("verdict") == "PROMISING" and on_promising:
-                on_promising(market, dict(zip(COLUMNS, row)))
+            st["history"].append({"spec": spec, "v": verdict, "fail": fails, "fix": c.get("fix")})
+            print(f"[{market} {rnd}] {h} {verdict:8s} attacks {atk['passed']}/{atk['total']} | train {tr['net']:+.1f} "
+                  f"val {va['net']:+.1f} | {tin}+{tout} tok ${cst}")
+            if verdict in ("SURVIVOR", "CHAMPION"):
+                events.append((verdict, market, dict(zip(COLUMNS, row))))
         except Exception as e:
             print(f"[{market} {rnd}] error: {e}")
-            traceback.print_exc(limit=1)
+            traceback.print_exc(limit=2)
             st["spend"][month] = round(st["spend"][month] + (tin * PRICE_IN + tout * PRICE_OUT) / 1e6, 6)
         finally:
+            st["history"] = st["history"][-40:]
+            st["tried"] = st["tried"][-20000:]
             json.dump(st, open(state_path, "w", encoding="utf-8"), ensure_ascii=False)
-    return st
+    if on_event:
+        for e in events:
+            on_event(*e)
+    return st, done
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--market", default="NIFTY", choices=["NIFTY", "SENSEX"])
-    ap.add_argument("--data", default=None, help="default: data/<MARKET>_5m.csv")
+    ap.add_argument("--data", default=None)
     ap.add_argument("--provider", default="anthropic", choices=["anthropic", "gemini", "mock"])
     ap.add_argument("--rounds", type=int, default=1)
     ap.add_argument("--time-budget", type=int, default=150)
@@ -501,7 +564,7 @@ def main():
     data = a.data or os.path.join(ROOT, "data", f"{a.market}_5m.csv")
     outdir = os.path.join(ROOT, "results", a.market)
     run_rounds(a.market, data, outdir, a.provider, a.rounds, a.time_budget)
-    write_xlsx(os.path.join(outdir, "lab_results.csv"), os.path.join(outdir, "lab_results.xlsx"))
+    write_xlsx(os.path.join(outdir, RESULTS_FILE), os.path.join(outdir, "hunt_results.xlsx"))
 
 
 if __name__ == "__main__":

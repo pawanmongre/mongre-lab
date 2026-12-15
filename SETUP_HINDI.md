@@ -1,19 +1,22 @@
-# MONGRE LAB — 4 agents, GitHub par apne aap (Indian market: NIFTY 50 + SENSEX)
+# MONGRE HUNT — 5 agents, GitHub par apne aap (NIFTY 50 + SENSEX). Maqsad: MISSION.md
 
 | Agent | Kaam | AI? |
 |---|---|---|
-| BRAHMA | Har round naya trading logic banata hai. Baari-baari 3 roop: trend, mean-reversion, levels | Haan (Haiku 5.5) |
-| SHUKRA | Us logic ki kamiyan dhundta hai | Haan (Haiku 5.5) |
-| KUBER | Pass hui strategies ko roz ke naye data par paper me chalata hai, P&L Telegram par bhejta hai | Nahi |
-| YAMA | Forward test me fail strategy ko portfolio se hata deta hai | Nahi |
+| BRAHMA | Khud naya logic sochta hai (4 roop: trend, mean-reversion, levels, regime-adaptive). Kabhi repeat nahi | Haan |
+| PARASHURAM | Har logic ko har condition me galat sabit karne ki koshish (quarter, weekday, trend, volatility, dugni cost, +-20% params) | Nahi |
+| SHUKRA | Haar ki wajah batata hai, BRAHMA ko agla kadam | Haan |
+| KUBER | CHAMPION ko roz naye data par paper me chala kar P&L Telegram par | Nahi |
+| YAMA | Forward test me fail CHAMPION ko hata deta hai | Nahi |
+
+Verdict: REJECT -> WEAK (kuch condition me haara) -> SURVIVOR (saari condition jheli, par anjaan data par haara) -> CHAMPION (har jagah bacha).
 
 **Ye code kabhi order nahi daalta.**
 
 ## Kab kya aata hai (Telegram)
-- **15:47 IST ke run me:** KUBER ki paper P&L report (sirf trading din). Aaj ke points, ₹ (1 lot futures ke barabar),
+- **15:47 IST ke run me (jab CHAMPION ho):** KUBER ki paper P&L report (sirf trading din). Aaj ke points, ₹ (1 lot futures ke barabar),
   aur shuru se ab tak ka hisaab. Saath me YAMA ne kuch hataya ho to wo bhi.
-- **Koi strategy PROMISING ho:** turant alert, aur KUBER portfolio me li gayi ya nahi.
-- **Raat ~20:00–22:00 IST:** roz ki report, saath me 2 Excel table (BRAHMA + SHUKRA) aur KUBER trades CSV.
+- **SURVIVOR / CHAMPION mile:** turant alert. **Idea khatm hone lagein:** alert.
+- **Raat 21:47 IST:** roz ki report + 2 Excel (ALL_ROUNDS, LEADERBOARD, IDEA_FAMILIES).
 - **Run toote ya Angel data na aaye:** ⚠ alert.
 
 ## Repo public kyon

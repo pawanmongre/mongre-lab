@@ -3,8 +3,8 @@
 """
 AGENT-3  KUBER  —  pass hui strategies ko roz ke NAYE data par paper me chalata hai aur P&L batata hai.
 
-  * Portfolio me sirf wahi strategy aati hai jo:  SHUKRA verdict PROMISING
-      + validation >= 20 trades aur net > 0  + holdout (jo agents ne kabhi nahi dekha) >= 10 trades aur net > 0
+  * Portfolio me sirf CHAMPION aata hai: PARASHURAM ke har hamle (quarter, weekday, trend, volatility,
+    dugni cost, +-20% parameters) me train+val par bhi profit, aur holdout (jo agents ne kabhi nahi dekha) par bhi.
   * Har market me max 5 strategy. Jagah na ho to sabse kam score wali hat-ti hai (agar nayi behtar ho).
   * Paper test sirf us din ke BAAD ke data par hota hai jis din strategy portfolio me aayi
     (forward test — yahi asli imtihaan hai, backtest nahi).
@@ -40,15 +40,14 @@ def save_portfolio(res, pf):
 
 def consider(res, market, row, today):
     """lab ka har PROMISING row yahan aata hai. Portfolio me jaaye to True."""
-    if not (row["verdict"] == "PROMISING" and row["val_trades"] >= 20 and row["val_net_pts"] > 0
-            and row["hold_trades"] >= 10 and row["hold_net_pts"] > 0):
+    if row["verdict"] != "CHAMPION":       # sirf wahi jo har condition + holdout par bacha
         return False
     pf = load_portfolio(res)
     book = pf.setdefault(market, [])
     if any(s["hash"] == row["spec_hash"] for s in book):
         return False
     item = {"hash": row["spec_hash"], "round": int(row["round"]), "promoted": today,
-            "score": float(row["score_val"]), "hi": row["brahma_hindi"],
+            "score": float(row["val_net_pts"]) + float(row["hold_net_pts"]), "hi": row["brahma_hindi"],
             "spec": json.loads(row["neuralese_spec"]),
             "hold_net": float(row["hold_net_pts"]), "hold_trades": int(row["hold_trades"])}
     if len(book) >= MAX_PER_MARKET:
@@ -148,8 +147,8 @@ def cumulative(res, market, h):
 
 
 def report_text(res, reports):
-    if not reports:
-        return None
+    if not reports or all(r.get("empty") for r in reports):
+        return None            # portfolio khali — roz ki summary me already likha jaata hai
     lines = ["💰 KUBER — paper P&L report (forward test, koi asli order nahi)"]
     for market in ("NIFTY", "SENSEX"):
         rs = [r for r in reports if r["market"] == market]

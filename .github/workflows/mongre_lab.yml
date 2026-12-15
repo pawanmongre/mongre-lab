@@ -1,8 +1,8 @@
-name: MONGRE LAB (BRAHMA + SHUKRA + KUBER + YAMA)
+name: MONGRE HUNT (BRAHMA + PARASHURAM + SHUKRA + KUBER + YAMA)
 
 on:
   schedule:
-    - cron: "17 */2 * * *"     # har 2 ghante (UTC :17) = IST 05:47, 07:47 ... 15:47 (market close ke baad KUBER), ... 21:47
+    - cron: "17 * * * *"       # har ghante (IST XX:47). Budget ke hisaab se har run ke rounds khud tay hote hain
   workflow_dispatch: {}
 
 permissions:
@@ -16,7 +16,7 @@ concurrency:
 jobs:
   lab:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -48,9 +48,10 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID:   ${{ secrets.TELEGRAM_CHAT_ID }}
           ANTHROPIC_MODEL:    claude-haiku-5-5
-          MONTHLY_BUDGET_USD: "2.00"
-          ROUNDS_PER_RUN:     "1"
-          LAB_TIME_BUDGET_S:  "150"
+          MONTHLY_BUDGET_USD: "2.00"   # badhao = khoj tez
+          LAB_TIME_BUDGET_S:  "1200"   # ek run me max 20 min khoj
+          MAX_ROUNDS_PER_RUN: "40"
+          FAMILY_CAP:         "12"     # ek idea-family ke 12 variant ke baad wo family band
           NIFTY_LOT:          "65"
           SENSEX_LOT:         "20"     # Jan-2027 expiry se 25 — tab yahan 25 kar dena
         run: python lab/run_cloud.py
