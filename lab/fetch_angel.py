@@ -65,7 +65,7 @@ def fetch_range(sc, ex, token, start, end):
         nxt = min(cur + timedelta(days=CHUNK_DAYS), end)
         p = {"exchange": ex, "symboltoken": token, "interval": "FIVE_MINUTE",
              "fromdate": cur.strftime("%Y-%m-%d %H:%M"), "todate": nxt.strftime("%Y-%m-%d %H:%M")}
-        for attempt in range(3):
+        for attempt in range(4):
             try:
                 r = sc.getCandleData(p)
                 if r and r.get("status"):
@@ -74,8 +74,8 @@ def fetch_range(sc, ex, token, start, end):
                 print("  candle error:", r)
             except Exception as e:
                 print("  candle exception:", e)
-            time.sleep(2 * (attempt + 1))
-        time.sleep(0.6)       # Angel historical rate-limit ke liye
+            time.sleep(5 * (attempt + 1))
+        time.sleep(1.5)       # Angel historical rate-limit ke liye
         cur = nxt
     df = pd.DataFrame(rows, columns=["datetime", "open", "high", "low", "close", "volume"])
     if df.empty:

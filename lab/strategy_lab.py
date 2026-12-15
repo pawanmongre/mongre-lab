@@ -277,7 +277,7 @@ def llm_call(provider, system, user):
     if provider == "anthropic":
         import anthropic
         cl = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
-        r = cl.messages.create(model=os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5"), max_tokens=1500,
+        r = cl.messages.create(model=os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5"), max_tokens=2500,
                                system=system, messages=[{"role": "user", "content": user}])
         txt = "".join(b.text for b in r.content if getattr(b, "type", "") == "text")
         return txt, int(r.usage.input_tokens), int(r.usage.output_tokens)
@@ -292,6 +292,7 @@ def llm_call(provider, system, user):
 
 
 def parse_json(text):
+    text = text.replace("```json", "").replace("```", "")
     a, b = text.find("{"), text.rfind("}")
     if a < 0 or b < 0:
         raise ValueError("JSON nahi mila")
@@ -303,6 +304,19 @@ STYLES = [
     "MEAN-REVERSION: fade stretched moves (RSI extremes, Bollinger band touches, distance from VWAP) with tight time exits.",
     "LEVELS: opening-range (orh_N/orl_N), previous-day high/low/close (pdh/pdl/pdc), dayopen reactions and time-of-day (hhmm) filters.",
 ]
+
+
+def ask_json(provider, system, user):
+    """AI se JSON. Toota JSON aaye to ek baar galti bata kar dobara maangta hai. returns (obj, in_tok, out_tok)"""
+    txt, a, b = llm_call(provider, system, user)
+    try:
+        return parse_json(txt), a, b
+    except Exception as e:
+        print("  JSON toota, dobara maang rahe hain:", e, "|", txt[:300].replace("\n", " "))
+        fix = (user + "\n\nYOUR PREVIOUS OUTPUT WAS INVALID JSON (" + str(e) + "). Return ONLY valid minified JSON. "
+               "Escape any double quotes inside strings; keep Hindi text short; no markdown.")
+        txt2, a2, b2 = llm_call(provider, system, fix)
+        return parse_json(txt2), a + a2, b + b2
 
 
 def gen_sys(market, rnd=0):
@@ -415,9 +429,8 @@ def run_rounds(market, data_path, outdir, provider="anthropic", rounds=1, time_b
             if provider == "mock":
                 g = mock_gen(rnd)
             else:
-                txt, a, b = llm_call(provider, gen_sys(market, rnd), json.dumps(ctx, ensure_ascii=False, separators=(",", ":")))
+                g, a, b = ask_json(provider, gen_sys(market, rnd), json.dumps(ctx, ensure_ascii=False, separators=(",", ":")))
                 tin += a; tout += b
-                g = parse_json(txt)
             spec = g["spec"]
             h = spec_hash(spec)
             if h in st["tried"]:
@@ -437,9 +450,8 @@ def run_rounds(market, data_path, outdir, provider="anthropic", rounds=1, time_b
             if provider == "mock":
                 c = mock_crit(hard)
             else:
-                txt, a, b = llm_call(provider, CRIT_SYS, json.dumps(cin, ensure_ascii=False, separators=(",", ":")))
+                c, a, b = ask_json(provider, CRIT_SYS, json.dumps(cin, ensure_ascii=False, separators=(",", ":")))
                 tin += a; tout += b
-                c = parse_json(txt)
             flaws = c.get("flaws", [])
             have = {f.get("t") for f in flaws}
             flaws += [{"t": t, "d": d, "sev": s} for t, d, s in hard if t not in have]

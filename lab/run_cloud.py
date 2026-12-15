@@ -36,8 +36,9 @@ def tg(text):
     if not tok or not chat:
         print("[telegram skip]", text[:200]); return
     try:
-        requests.post(f"https://api.telegram.org/bot{tok}/sendMessage",
-                      data={"chat_id": chat, "text": text[:4000]}, timeout=20)
+        r = requests.post(f"https://api.telegram.org/bot{tok}/sendMessage",
+                          data={"chat_id": chat, "text": text[:4000]}, timeout=20)
+        print("telegram:", r.status_code, r.text[:120] if r.status_code != 200 else "ok")
     except Exception as e:
         print("telegram error:", e)
 
