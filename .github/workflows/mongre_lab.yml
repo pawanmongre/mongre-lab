@@ -1,0 +1,91 @@
+name: MONGRE LAB (BRAHMA + SHUKRA + KUBER + YAMA)
+
+on:
+  schedule:
+    - cron: "17 */2 * * *"     # har 2 ghante (UTC :17) = IST 05:47, 07:47 ... 15:47 (market close ke baad KUBER), ... 21:47
+  workflow_dispatch: {}
+
+permissions:
+  contents: write               # roz ek heartbeat commit (repo active rahe)
+  actions: write                # cache + workflow keep-alive
+
+concurrency:
+  group: mongre-lab
+  cancel-in-progress: false
+
+jobs:
+  lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install -q -r requirements.txt
+
+      # data + results PRIVATE cache me (public repo me commit nahi hote)
+      - name: Restore data/results
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            data
+            results
+          key: lab-store-${{ github.run_id }}
+          restore-keys: lab-store-
+
+      - name: Run agents
+        env:
+          ANGEL_API_KEY:      ${{ secrets.ANGEL_API_KEY }}
+          ANGEL_CLIENT_CODE:  ${{ secrets.ANGEL_CLIENT_CODE }}
+          ANGEL_PASSWORD:     ${{ secrets.ANGEL_PASSWORD }}
+          ANGEL_TOTP_SECRET:  ${{ secrets.ANGEL_TOTP_SECRET }}
+          ANTHROPIC_API_KEY:  ${{ secrets.ANTHROPIC_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID:   ${{ secrets.TELEGRAM_CHAT_ID }}
+          ANTHROPIC_MODEL:    claude-haiku-5-5
+          MONTHLY_BUDGET_USD: "2.00"
+          ROUNDS_PER_RUN:     "1"
+          LAB_TIME_BUDGET_S:  "150"
+          NIFTY_LOT:          "65"
+          SENSEX_LOT:         "20"     # Jan-2027 expiry se 25 — tab yahan 25 kar dena
+        run: python lab/run_cloud.py
+
+      - name: Save data/results
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            data
+            results
+          key: lab-store-${{ github.run_id }}
+
+      - name: Heartbeat commit (din me 1 baar)
+        if: always()
+        run: |
+          git config user.name  "mongre-lab-bot"
+          git config user.email "mongre-lab-bot@users.noreply.github.com"
+          git add status || true
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -q -m "heartbeat $(date -u +%Y-%m-%d)"
+          for i in 1 2 3; do git pull -q --rebase && git push -q && break; sleep 5; done
+
+      - name: Keep-alive (scheduled workflow band na ho)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/mongre_lab.yml/enable" || true
+
+      - name: Telegram — run toot gaya to khabar
+        if: failure()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID:   ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+            --data-urlencode "text=⚠ MONGRE LAB run fail: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" > /dev/null

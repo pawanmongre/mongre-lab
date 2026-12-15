@@ -1,0 +1,7 @@
+.env
+.env.*
+!.env.lab.example
+__pycache__/
+*.pyc
+data/
+results/
