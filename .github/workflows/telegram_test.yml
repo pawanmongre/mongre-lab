@@ -1,0 +1,23 @@
+name: Telegram test
+
+on:
+  workflow_dispatch: {}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Send test message
+        env:
+          TOK:  ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          echo "token length: ${#TOK} | chat id length: ${#CHAT}"
+          echo "--- getMe (bot sahi hai?)"
+          curl -s "https://api.telegram.org/bot${TOK}/getMe" | python3 -c "import sys,json;d=json.load(sys.stdin);print('ok=',d.get('ok'),'| bot=',(d.get('result') or {}).get('username'),'|',d.get('description',''))"
+          echo "--- sendMessage"
+          curl -s -X POST "https://api.telegram.org/bot${TOK}/sendMessage" \
+            --data-urlencode "chat_id=${CHAT}" \
+            --data-urlencode "text=✅ MONGRE HUNT test: Telegram connection theek hai. Agents chal rahe hain." \
+            | python3 -c "import sys,json;d=json.load(sys.stdin);print('ok=',d.get('ok'),'|',d.get('error_code',''),d.get('description',''))"
