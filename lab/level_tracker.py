@@ -373,7 +373,7 @@ def main():
             # purane alert keys saaf (sirf aaj ke rakho)
             st["alerted"] = {k: v for k, v in st["alerted"].items() if today in k}
             save_state(st)
-            continue
+            break          # din khatam — job band, log dekhne layak; chain agla run (intezaar wala) bulayega
         # market band: agle khulne tak ya budget tak ruko, phir job khatam (chain agla run bulayega)
         nxt = n.replace(hour=9, minute=13, second=0, microsecond=0)
         if n >= nxt:
