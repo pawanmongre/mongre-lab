@@ -164,15 +164,11 @@ def daily_summary(meta):
     meta["last_summary"] = today
 
 
-def status_ping(meta):
-    """Har 3 ghante chhota status — taaki pata rahe khoj chal rahi hai."""
-    import time as _t
-    if _t.time() - meta.get("last_status_ts", 0) < 3 * 3600 - 600:
-        return
+def status_text():
     import pandas as pd
     n = now_ist()
     today = n.strftime("%Y-%m-%d")
-    lines = [f"🔎 MONGRE HUNT chal raha hai — {n.strftime('%d %b %H:%M')} IST"]
+    lines = [f"🔎 MONGRE HUNT status — {n.strftime('%d %b %H:%M')} IST"]
     spent = 0.0
     for m in ("NIFTY", "SENSEX"):
         csv = os.path.join(RES, m, lab.RESULTS_FILE)
@@ -186,12 +182,39 @@ def status_ping(meta):
         vc = a["verdict"].value_counts().to_dict()
         best = a.assign(p=a["attacks_passed"] / a["attacks_total"]).sort_values("p", ascending=False).head(1)
         bp = f"{int(best.iloc[0]['attacks_passed'])}/{int(best.iloc[0]['attacks_total'])}" if len(best) else "-"
-        lines.append(f"{m}: aaj {len(t)} logic | kul {len(a)} | CHAMPION {vc.get('CHAMPION', 0)}, "
-                     f"SURVIVOR {vc.get('SURVIVOR', 0)}, WEAK {vc.get('WEAK', 0)}, REJECT {vc.get('REJECT', 0)} | "
-                     f"sabse kareeb {bp} hamle jhele")
-    lines.append(f"AI kharcha is mahine: ${spent:.4f} / ${lab.MONTHLY_BUDGET_USD}")
+        last = str(a["time_ist"].iloc[-1])[11:16] if len(a) else "-"
+        lines.append(f"\n{m}: aaj {len(t)} logic | kul {len(a)} | aakhri {last}\n"
+                     f"  CHAMPION {vc.get('CHAMPION', 0)}, SURVIVOR {vc.get('SURVIVOR', 0)}, WEAK {vc.get('WEAK', 0)}, "
+                     f"REJECT {vc.get('REJECT', 0)} | sabse kareeb {bp} check paar")
+    lines.append(f"\nAI kharcha is mahine: ${spent:.4f} / ${lab.MONTHLY_BUDGET_USD}")
     lines.append(f"Option-chain recorder: {oi_collector.days_collected()} din jama")
-    tg("\n".join(lines))
+    pf = kuber.load_portfolio(RES)
+    lines.append(f"KUBER portfolio: NIFTY {len(pf.get('NIFTY', []))}, SENSEX {len(pf.get('SENSEX', []))}")
+    return "\n".join(lines)
+
+
+def best_text(k=5):
+    import pandas as pd
+    out = ["🏅 Sabse kareeb pahunche logic (har market ke top)"]
+    for m in ("NIFTY", "SENSEX"):
+        csv = os.path.join(RES, m, lab.RESULTS_FILE)
+        if not os.path.exists(csv):
+            continue
+        a = pd.read_csv(csv, encoding="utf-8-sig")
+        a = a.assign(p=a["attacks_passed"] / a["attacks_total"]).sort_values(["p", "val_net_pts"], ascending=False).head(k)
+        out.append(f"\n{m}:")
+        for _, r in a.iterrows():
+            out.append(f"• R{r['round']} {str(r['brahma_hindi'])[:55]}\n  {r['verdict']} | {int(r['attacks_passed'])}/{int(r['attacks_total'])} check | "
+                       f"val {r['val_net_pts']} pts | haara: {str(r['failed_conditions'])[:70]}")
+    return "\n".join(out)
+
+
+def status_ping(meta):
+    """Har 3 ghante chhota status — taaki pata rahe khoj chal rahi hai."""
+    import time as _t
+    if _t.time() - meta.get("last_status_ts", 0) < 3 * 3600 - 600:
+        return
+    tg(status_text())
     meta["last_status_ts"] = _t.time()
 
 

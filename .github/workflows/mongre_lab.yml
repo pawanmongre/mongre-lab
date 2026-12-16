@@ -22,13 +22,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - name: Agle slot tak ruko (self-chain)
-        if: github.event_name == 'workflow_dispatch' && inputs.wait != '0'
-        run: sleep $(( ${{ inputs.wait }} * 60 ))
-
-      - name: Start time
-        run: echo "RUN_START=$(date +%s)" >> $GITHUB_ENV
-
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
@@ -48,6 +41,17 @@ jobs:
             results
           key: lab-store-${{ github.run_id }}
           restore-keys: lab-store-
+
+      # intezaar ke dauraan Telegram commands (/status /best /report /help) ka turant jawab
+      - name: Agle slot tak ruko + Telegram commands suno
+        if: github.event_name == 'workflow_dispatch' && inputs.wait != '0'
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID:   ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python lab/tg_listener.py $(( ${{ inputs.wait }} * 60 ))
+
+      - name: Start time
+        run: echo "RUN_START=$(date +%s)" >> $GITHUB_ENV
 
       - name: Run agents
         env:
