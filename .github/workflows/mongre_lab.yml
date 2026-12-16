@@ -3,7 +3,11 @@ name: MONGRE HUNT (BRAHMA + PARASHURAM + SHUKRA + KUBER + YAMA)
 on:
   schedule:
     - cron: "17 * * * *"       # har ghante (IST XX:47). Budget ke hisaab se har run ke rounds khud tay hote hain
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      wait:
+        description: "Shuru karne se pehle kitne minute rukna (chain ke liye)"
+        default: "0"
 
 permissions:
   contents: write               # roz ek heartbeat commit (repo active rahe)
@@ -16,8 +20,15 @@ concurrency:
 jobs:
   lab:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 90
     steps:
+      - name: Agle slot tak ruko (self-chain)
+        if: github.event_name == 'workflow_dispatch' && inputs.wait != '0'
+        run: sleep $(( ${{ inputs.wait }} * 60 ))
+
+      - name: Start time
+        run: echo "RUN_START=$(date +%s)" >> $GITHUB_ENV
+
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
@@ -80,6 +91,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/mongre_lab.yml/enable" || true
+
+      # GitHub ka cron bharosemand nahi — har run agla run khud bulata hai (har ~60 min)
+      - name: Agla run bulao (self-chain)
+        if: always() && (github.event_name == 'workflow_dispatch')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          used=$(( ($(date +%s) - ${RUN_START:-$(date +%s)}) / 60 ))
+          wait=$(( 60 - used )); [ $wait -lt 1 ] && wait=1
+          gh api -X POST "repos/${{ github.repository }}/actions/workflows/mongre_lab.yml/dispatches" \
+            -f ref=main -f "inputs[wait]=$wait" && echo "agla run $wait min baad"
 
       - name: Telegram — run toot gaya to khabar
         if: failure()
