@@ -1,0 +1,22 @@
+name: Mock order test (Telegram)
+on:
+  workflow_dispatch: {}
+jobs:
+  mock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -q requests pandas matplotlib numpy smartapi-python pyotp > /dev/null 2>&1 || true
+      - name: Nakli din chalao (koi asli order nahi)
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID:   ${{ secrets.TELEGRAM_CHAT_ID }}
+          MONGRE_LEVEL_MODE: PAPER
+        run: |
+          mkdir -p lvl
+          python lab/mock_order_test.py > out.txt 2>&1; rc=$?
+          grep -E "^ok|Error|Traceback" out.txt || true
+          exit $rc

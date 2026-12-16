@@ -445,7 +445,7 @@ class Bot:
             self.st["start_msg"] = True; self.save()
             self.tg(f"▶ MONGRE LEVEL [{self.mode}] shuru | aaj ka fund Rs {self.st['cap']:,.2f} (max {self.cap_limit:,.0f}"
                 f"{', Angel free cash ' + format(self.broker_cash() or 0, ',.2f') if self.mode == 'LIVE' else ''})\n"
-                f"Niyam A: 85-120 = 1 lot, 130-165 = 2 lot | SL 25% | target ke baad 1pt trail | 15:20 sab band")
+                f"Niyam: har level pehle 2 lot, fund kam to 1 lot | SL 25% | target ke baad 1pt trail | 15:20 sab band")
         last5 = None
         while True:
             n = now()
