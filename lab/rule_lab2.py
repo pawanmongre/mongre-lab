@@ -35,7 +35,7 @@ FILTERS = ["RR", "EXP", "CONC"]   # RR: bacha raasta >=50% ; EXP: expiry din/pic
 def sim(cs, i0, trig, tgt, qty, stop, trail):
     mode, par = stop
     entry = cs[i0]["c"]
-    hard = entry - par / qty if mode in ("fixed_rs", "trig_hard") else None
+    hard = entry - par / qty if mode in ("fixed_rs", "trig_hard") else (entry * (1 - par) if mode == "pct" else None)
     hit, peak, be = False, None, False
     for j in range(i0 + 1, len(cs)):
         k = cs[j]
