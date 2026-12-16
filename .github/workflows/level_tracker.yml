@@ -32,6 +32,15 @@ jobs:
           key: lvl-store-${{ github.run_id }}
           restore-keys: lvl-store-
 
+      - name: Restore hunt data (read-only, /hunt /best /report ke liye)
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            data
+            results
+          key: lab-store-none-${{ github.run_id }}
+          restore-keys: lab-store-
+
       - name: Track levels (market time me har 5m candle)
         env:
           ANGEL_API_KEY:      ${{ secrets.ANGEL_API_KEY }}

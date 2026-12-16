@@ -8,3 +8,4 @@ pyotp>=2.9
 logzero>=1.7
 websocket-client>=1.6
 yfinance>=0.2.50
+matplotlib>=3.8

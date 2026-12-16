@@ -257,6 +257,164 @@ def _abc(t):
     return f"{n}: A {a} ({100 * a / n:.1f}%) B {b} ({100 * b / n:.1f}%) C {c} ({100 * c / n:.1f}%){rec}"
 
 
+# ───────────────────────── /status photo table ─────────────────────────
+def table_png(day=None):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    n = now()
+    day = day or n.strftime("%Y-%m-%d")
+    allr = pd.read_csv(SIGNALS) if os.path.exists(SIGNALS) else pd.DataFrame(
+        columns=["market", "strike", "cp", "day", "level", "entry_t", "entry", "outcome", "hit_t", "candles_to_hit", "breached", "min_after"])
+    td = allr[allr["day"] == day].copy()
+    done_all = allr[allr["outcome"].isin(["A", "B", "C"])]
+    # summary rows
+    srows = []
+    for trig, tgt in LEVELS:
+        lv = f"{trig}->{tgt}"
+        t = td[td["level"] == lv]
+        a, b, c = (int((t["outcome"] == x).sum()) for x in ("A", "B", "C"))
+        op = int(t["outcome"].eq("OPEN").sum())
+        fin = a + b + c
+        h = done_all[done_all["level"] == lv]
+        ha, hb, hc = (int((h["outcome"] == x).sum()) for x in ("A", "B", "C"))
+        hn = ha + hb + hc
+        srows.append([lv, int((t["market"] == "NIFTY").sum()), int((t["market"] == "SENSEX").sum()), len(t) - int(t["outcome"].eq("JUMP").sum()),
+                      a, b, c, op,
+                      f"{100 * (a + b) / fin:.1f}%" if fin else "-",
+                      f"{100 * b / (b + c):.1f}%" if (b + c) else "-",
+                      f"{hn}" if hn else "0",
+                      f"{100 * (ha + hb) / hn:.1f}%" if hn else "-"])
+    tot = [sum(r[i] for r in srows) for i in range(1, 8)]
+    ft = tot[3] + tot[4] + tot[5]
+    srows.append(["TOTAL", *tot, f"{100 * (tot[3] + tot[4]) / ft:.1f}%" if ft else "-",
+                  f"{100 * tot[4] / (tot[4] + tot[5]):.1f}%" if (tot[4] + tot[5]) else "-",
+                  str(sum(int(r[10]) for r in srows)), "-"])
+    scols = ["Level", "NIFTY", "SENSEX", "Signals", "A clean", "B recover", "C fail", "Open", "Hit% (A+B)", "B/(B+C)", "Total history", "History hit%"]
+    # detail rows
+    lab_map = {"A": "A clean", "B": "B recover", "C": "C fail", "JUMP": "JUMP", "OPEN": "OPEN"}
+    drows = []
+    for _, r in td.sort_values("entry_t").iterrows():
+        o = r["outcome"]
+        if o == "OPEN" and str(r.get("breached")) == "True":
+            o_s = "OPEN (below trig)"
+        else:
+            o_s = lab_map.get(o, o)
+        hit = str(r["hit_t"])[11:16] if isinstance(r["hit_t"], str) else "-"
+        cth = int(r["candles_to_hit"]) if pd.notna(r["candles_to_hit"]) else "-"
+        drows.append([str(r["entry_t"])[11:16], r["market"], f"{int(r['strike'])} {r['cp']}", r["level"],
+                      f"{float(r['entry']):.2f}", o_s, hit, cth, f"{float(r['min_after']):.2f}"])
+    dcols = ["Entry", "Mkt", "Strike", "Level", "Entry px", "Status", "Target time", "Candles", "Low after"]
+    h = 1.6 + 0.32 * (len(srows) + 1) + (0.6 + 0.30 * (len(drows) + 1) if drows else 0.5)
+    fig = plt.figure(figsize=(13, h))
+    fig.suptitle(f"MONGRE LEVEL TRACKER - {day} (till {n.strftime('%H:%M')} IST)", fontsize=14, fontweight="bold", y=0.995)
+    top = 1 - 0.75 / h
+    sh = 0.32 * (len(srows) + 1) / h
+    ax = fig.add_axes([0.01, top - sh, 0.98, sh]); ax.axis("off")
+    tb = ax.table(cellText=srows, colLabels=scols, cellLoc="center", bbox=[0, 0, 1, 1])
+    tb.auto_set_font_size(False); tb.set_fontsize(9)
+    for (i, j), cell in tb.get_celld().items():
+        if i == 0:
+            cell.set_facecolor("#1f3b57"); cell.set_text_props(color="white", fontweight="bold")
+        elif i == len(srows):
+            cell.set_facecolor("#e8eef5"); cell.set_text_props(fontweight="bold")
+        elif j in (4, 5) and srows[i - 1][j]:
+            cell.set_facecolor("#dff3e3")
+        elif j == 6 and srows[i - 1][j]:
+            cell.set_facecolor("#f9e0e0")
+    if drows:
+        dh = 0.30 * (len(drows) + 1) / h
+        ax2 = fig.add_axes([0.01, max(0.005, top - sh - 0.55 / h - dh), 0.98, dh]); ax2.axis("off")
+        ax2.set_title("Aaj ke saare signal", fontsize=11, loc="left", fontweight="bold")
+        t2 = ax2.table(cellText=drows, colLabels=dcols, cellLoc="center", bbox=[0, 0, 1, 1])
+        t2.auto_set_font_size(False); t2.set_fontsize(8.5)
+        for (i, j), cell in t2.get_celld().items():
+            if i == 0:
+                cell.set_facecolor("#1f3b57"); cell.set_text_props(color="white", fontweight="bold")
+            elif j == 5:
+                v = drows[i - 1][5]
+                cell.set_facecolor("#dff3e3" if v.startswith(("A", "B")) else "#f9e0e0" if v.startswith("C") else "#fff6d6" if v.startswith("OPEN") else "white")
+    else:
+        fig.text(0.02, 0.02, "Aaj abhi tak koi signal nahi.", fontsize=11)
+    out = os.path.join(LVL, "status.png")
+    fig.savefig(out, dpi=140, bbox_inches="tight")
+    plt.close(fig)
+    return out
+
+
+def tg_photo(path, caption=""):
+    tok, chat = os.getenv("TELEGRAM_BOT_TOKEN"), os.getenv("TELEGRAM_CHAT_ID")
+    if not tok or not chat:
+        print("[photo skip]", path); return
+    with open(path, "rb") as f:
+        r = requests.post(f"https://api.telegram.org/bot{tok}/sendPhoto",
+                          data={"chat_id": chat, "caption": caption[:1000]}, files={"photo": f}, timeout=60)
+    print("telegram photo:", r.status_code)
+
+
+HELP = ("🤖 Commands:\n/status — aaj ka level record (photo table, abhi tak ka)\n"
+        "/hunt — MONGRE HUNT (logic khoj) ka haal\n/best — khoj ke top logic\n/report — khoj ki Excel\n/help — ye list")
+
+
+def handle_cmd(text):
+    cmd = text.strip().split()[0].split("@")[0].lower().lstrip("/") if text.strip() else ""
+    if cmd in ("status", "levels", "level"):
+        tg_photo(table_png(), "A = seedha target | B = trigger ke neeche close ke baad target | C = fail | Open = abhi chalu")
+    elif cmd in ("hunt", "best", "report"):
+        try:
+            import run_cloud as rc
+            asof = f"(khoj ka data {HUNT_ASOF} tak ka)"
+            if cmd == "hunt":
+                rc.tg(rc.status_text() + "\n" + asof)
+            elif cmd == "best":
+                rc.tg(rc.best_text() + "\n" + asof)
+            else:
+                for m in ("NIFTY", "SENSEX"):
+                    csv = os.path.join(rc.RES, m, rc.lab.RESULTS_FILE)
+                    if os.path.exists(csv):
+                        x = os.path.join(rc.RES, m, "hunt_results.xlsx")
+                        rc.lab.write_xlsx(csv, x)
+                        rc.tg_doc(x, f"{m} hunt table {asof}")
+        except Exception as e:
+            tg(f"⚠ {cmd} fail: {e}")
+    else:
+        tg(HELP)
+
+
+HUNT_ASOF = now().strftime("%d %b %H:%M")
+OFFSET = os.path.join(LVL, "tg_offset.json")
+
+
+def listen(seconds):
+    """seconds tak Telegram commands suno (sleep ki jagah)."""
+    tok, chat = os.getenv("TELEGRAM_BOT_TOKEN"), str(os.getenv("TELEGRAM_CHAT_ID") or "")
+    end = time.time() + max(1, seconds)
+    if not tok or not chat:
+        time.sleep(max(1, seconds)); return
+    off = json.load(open(OFFSET)).get("offset", 0) if os.path.exists(OFFSET) else 0
+    while time.time() < end:
+        try:
+            to = int(max(1, min(20, end - time.time())))
+            r = requests.get(f"https://api.telegram.org/bot{tok}/getUpdates",
+                             params={"offset": off, "timeout": to}, timeout=to + 10).json()
+            for u in r.get("result", []):
+                off = u["update_id"] + 1
+                msg = u.get("message") or u.get("edited_message") or {}
+                if str((msg.get("chat") or {}).get("id")) != chat:
+                    continue
+                print("command:", msg.get("text"))
+                try:
+                    handle_cmd(msg.get("text") or "")
+                except Exception as e:
+                    traceback.print_exc()
+                    tg(f"⚠ command fail: {e}")
+            os.makedirs(LVL, exist_ok=True)
+            json.dump({"offset": off}, open(OFFSET, "w"))
+        except Exception as e:
+            print("listen err:", e)
+            time.sleep(3)
+
+
 def eod_report(st):
     """15:30 ke baad poora din ka summary."""
     today = now().strftime("%Y-%m-%d")
@@ -347,7 +505,7 @@ def main():
             wait = (nxt - n).total_seconds() + 20
             if time.time() - T0 + wait > JOB_BUDGET_S:
                 break
-            time.sleep(max(1, wait))
+            listen(wait)
             for m in MARKETS:
                 try:
                     process(m, st)
@@ -383,7 +541,7 @@ def main():
         left = JOB_BUDGET_S - (time.time() - T0)
         wait = (nxt - n).total_seconds()
         print(f"market band — {min(wait, left) / 60:.0f} min ruk rahe hain")
-        time.sleep(max(1, min(wait, left)))
+        listen(min(wait, left))
     save_state(st)
 
 
