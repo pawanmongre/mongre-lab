@@ -129,7 +129,7 @@ def kuber_yama():
 def daily_summary(meta):
     n = now_ist()
     today = n.strftime("%Y-%m-%d")
-    if n.hour < 21 or meta.get("last_summary") == today:
+    if os.getenv("HUNT_DAILY_REPORT", "0") != "1" or n.hour < 21 or meta.get("last_summary") == today:
         return
     import pandas as pd
     lines = [f"📊 MONGRE HUNT — roz ki report {today}"]
@@ -212,6 +212,9 @@ def best_text(k=5):
 def status_ping(meta):
     """Har 3 ghante chhota status — taaki pata rahe khoj chal rahi hai."""
     import time as _t
+    n = now_ist()
+    if not (n.weekday() < 5 and (9, 15) <= (n.hour, n.minute) <= (15, 30)):
+        return          # market band ke baad sirf maangne par (/hunt)
     if _t.time() - meta.get("last_status_ts", 0) < 3 * 3600 - 600:
         return
     tg(status_text())

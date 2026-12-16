@@ -28,7 +28,9 @@ jobs:
       - name: Restore tracker data
         uses: actions/cache/restore@v4
         with:
-          path: lvl
+          path: |
+            lvl
+            live
           key: lvl-store-${{ github.run_id }}
           restore-keys: lvl-store-
 
@@ -53,13 +55,25 @@ jobs:
           NIFTY_LOT:          "65"
           SENSEX_LOT:         "20"     # Jan-2027 expiry se 25
           CHARGE_PER_ORDER:   "37"
-        run: python lab/level_tracker.py
+          # ---- TRADER (Niyam A) ----
+          MONGRE_LEVEL_MODE:    "PAPER"          # LIVE ke liye: LIVE + CONFIRM + ANGEL_PROXY secret (fixed IP)
+          MONGRE_LEVEL_CONFIRM: ""
+          MONGRE_LEVEL_CAP:     "50000"
+          ANGEL_PROXY:          ${{ secrets.ANGEL_PROXY }}
+          EOD_AUTO_REPORT:      "0"              # market band hone ke baad report sirf maangne par
+        run: |
+          JOB_BUDGET_S=20200 python lab/live_trader.py > /dev/null 2>&1 &
+          TP=$!
+          python lab/level_tracker.py
+          wait $TP || true
 
       - name: Save tracker data
         if: always()
         uses: actions/cache/save@v4
         with:
-          path: lvl
+          path: |
+            lvl
+            live
           key: lvl-store-${{ github.run_id }}
 
       - name: Agla run bulao (self-chain)
