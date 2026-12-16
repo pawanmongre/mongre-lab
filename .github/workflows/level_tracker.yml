@@ -1,0 +1,67 @@
+name: MONGRE LEVEL TRACKER (NIFTY + SENSEX option levels)
+
+on:
+  workflow_dispatch: {}
+  schedule:
+    - cron: "40 3 * * 1-5"      # backup: 09:10 IST (chain toote to)
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: level-tracker
+  cancel-in-progress: false
+
+jobs:
+  track:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -q -r requirements.txt
+
+      - name: Restore tracker data
+        uses: actions/cache/restore@v4
+        with:
+          path: lvl
+          key: lvl-store-${{ github.run_id }}
+          restore-keys: lvl-store-
+
+      - name: Track levels (market time me har 5m candle)
+        env:
+          ANGEL_API_KEY:      ${{ secrets.ANGEL_API_KEY }}
+          ANGEL_CLIENT_CODE:  ${{ secrets.ANGEL_CLIENT_CODE }}
+          ANGEL_PASSWORD:     ${{ secrets.ANGEL_PASSWORD }}
+          ANGEL_TOTP_SECRET:  ${{ secrets.ANGEL_TOTP_SECRET }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID:   ${{ secrets.TELEGRAM_CHAT_ID }}
+          JOB_BUDGET_S:       "20400"
+        run: python lab/level_tracker.py
+
+      - name: Save tracker data
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: lvl
+          key: lvl-store-${{ github.run_id }}
+
+      - name: Agla run bulao (self-chain)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/${{ github.repository }}/actions/workflows/level_tracker.yml/dispatches" -f ref=main
+
+      - name: Telegram — tracker toota to khabar
+        if: failure()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID:   ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+            --data-urlencode "text=⚠ LEVEL TRACKER run fail: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" > /dev/null
