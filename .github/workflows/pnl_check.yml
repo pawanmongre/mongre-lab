@@ -1,0 +1,55 @@
+name: PnL check (one-off, sirf log me)
+
+on:
+  workflow_dispatch: {}
+
+jobs:
+  pnl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -q -r requirements.txt
+      - uses: actions/cache/restore@v4
+        with:
+          path: lvl
+          key: lvl-none-${{ github.run_id }}
+          restore-keys: lvl-store-
+      - name: Compute
+        env:
+          ANGEL_API_KEY:      ${{ secrets.ANGEL_API_KEY }}
+          ANGEL_CLIENT_CODE:  ${{ secrets.ANGEL_CLIENT_CODE }}
+          ANGEL_PASSWORD:     ${{ secrets.ANGEL_PASSWORD }}
+          ANGEL_TOTP_SECRET:  ${{ secrets.ANGEL_TOTP_SECRET }}
+          NIFTY_LOT: "65"
+          SENSEX_LOT: "20"
+          CHARGE_PER_ORDER: "37"
+        run: |
+          python - <<'PY'
+          import sys; sys.path.insert(0, "lab")
+          import level_tracker as L, pnl_report as P
+          st = {"alerted": {}}
+          for m in L.MARKETS:
+              L.process(m, st, full=True, silent=True)
+          n = L.now(); day = n.strftime("%Y-%m-%d")
+          t = P.trades(L.SIGNALS, day)
+          for lots in (1, 2):
+              p = P.pnl_table(t, lots)
+              cl = p[p["outcome"] != "OPEN"]
+              print(f"=== {lots} LOT === trades {len(p)} | band {len(cl)} (win {int((cl['net']>0).sum())}, loss {int((cl['net']<=0).sum())}) | open {int((p['outcome']=='OPEN').sum())}")
+              print(f"gross {p['gross'].sum():.2f} | charges {p['chg'].sum():.2f} | NET {p['net'].sum():.2f} | band net {cl['net'].sum():.2f} | open net {p[p['outcome']=='OPEN']['net'].sum():.2f}")
+              for mk in ("NIFTY","SENSEX"):
+                  q = p[p["market"]==mk]; print(f"  {mk}: trades {len(q)} net {q['net'].sum():.2f}")
+          c1 = P.fund_curve(t, 1, day, n.replace(tzinfo=None))
+          if len(c1):
+              pk = c1.loc[c1["fund"].idxmax()]
+              print(f"MAXFUND 1lot {pk['fund']:.2f} at {pk['time']:%H:%M} open {pk['open']} | 2lot {2*pk['fund']:.2f}")
+          print("ASOF", n.strftime("%H:%M"))
+          print("ROWS")
+          for r in P.pnl_table(t,1).itertuples():
+              print(f"R|{str(r.entry_t)[11:16]}|{r.market}|{int(r.strike)} {r.cp}|{r.level}|{r.entry:.2f}|{r.exit_px:.2f}|{r.outcome}|{r.pts:+.2f}|{r.net:.2f}")
+          PY
