@@ -197,7 +197,7 @@ def process(market, st, final=False, full=False):
         open_toks = {k.split("|")[1] for k, v in st["alerted"].items() if k.startswith(market + "|") and v == "OPEN"}
         cand = [o for o in ch if BAND[0] <= lt.get(str(o["t"]), -1) <= BAND[1] or str(o["t"]) in open_toks]
     hist = stats()
-    msgs, rows = [], []
+    evs, rows = [], []
     for o in cand:
         cs = candles_today(o["t"], seg, day0, n)
         cs = [k for k in cs if datetime.strptime(k["t"], "%Y-%m-%d %H:%M").replace(tzinfo=IST) + timedelta(minutes=5)
@@ -214,25 +214,77 @@ def process(market, st, final=False, full=False):
             cur = s["outcome"] if s["outcome"] != "OPEN" else ("OPEN_BREACH" if s["breached"] else "OPEN")
             if prev == cur:
                 continue
-            tm = s["entry_t"][11:16]
+            x = hist.get(s["level"])
+            hh = f"{100 * (x['A'] + x['B']) / x['n']:.0f}% ({x['n']})" if x else "-"
+            base = {"mkt": market, "strike": name, "level": s["level"], "entry_t": s["entry_t"][11:16],
+                    "entry": f"{s['entry']:.2f}", "hist": hh}
             if prev is None and cur in ("OPEN", "OPEN_BREACH"):
-                msgs.append(f"🟢 ENTRY {name} | {s['level']} | {tm} close {s['entry']:.2f} > {s['trig']} → target {s['tgt']}\n   {stat_line(s['level'], hist)}")
+                evs.append({**base, "cat": "ENTRY", "evt": s["entry_t"][11:16], "res": f"target {s['tgt']}", "cn": "-"})
             if cur == "OPEN_BREACH" and prev in (None, "OPEN"):
-                msgs.append(f"⚠ {name} {s['level']} (entry {tm}): {s['first_breach_t'][11:16]} par close {s['trig']} ke NEECHE — ab B ya C")
+                evs.append({**base, "cat": "NEECHE CLOSE", "evt": s["first_breach_t"][11:16], "res": f"{s['trig']} ke neeche", "cn": "-"})
             if cur in ("A", "B"):
-                msgs.append(f"✅ TARGET {name} {s['level']} (entry {tm}) → {s['hit_t'][11:16]} par {s['tgt']} chhua | "
-                            f"{'A: seedha' if cur == 'A' else 'B: neeche close ke baad'} | {s['candles_to_hit']} candle")
+                evs.append({**base, "cat": f"TARGET {cur}", "evt": s["hit_t"][11:16],
+                            "res": "seedha" if cur == "A" else "neeche close ke baad", "cn": str(s["candles_to_hit"])})
             if cur == "C":
-                msgs.append(f"❌ FAIL {name} {s['level']} (entry {tm}) — din khatam, {s['tgt']} nahi aaya (sabse neeche {s['min_after']:.2f})")
+                evs.append({**base, "cat": "FAIL", "evt": "15:30", "res": f"low {s['min_after']:.2f}", "cn": "-"})
             if cur == "JUMP" and prev is None:
-                msgs.append(f"⏫ {name} {s['level']}: {tm} candle seedha target ke upar band ({s['entry']:.2f}) — gina nahi gaya")
+                evs.append({**base, "cat": "JUMP", "evt": s["entry_t"][11:16], "res": "seedha target ke upar", "cn": "-"})
             st["alerted"][key] = cur
     save_signals(rows)
-    if msgs:
-        head = f"📈 {market} levels — {n.strftime('%H:%M')} IST (spot {spot:.2f}, expiry {exp})"
-        for i in range(0, len(msgs), 12):
-            tg(head + "\n\n" + "\n".join(msgs[i:i + 12]))
-    print(market, "cand", len(cand), "msgs", len(msgs))
+    print(market, "cand", len(cand), "events", len(evs))
+    return {"market": market, "spot": spot, "exp": str(exp), "events": evs}
+
+
+CAT_ORDER = ["TARGET A", "TARGET B", "ENTRY", "NEECHE CLOSE", "FAIL", "JUMP"]
+CAT_COLOR = {"TARGET A": "#c8ecd0", "TARGET B": "#e4f5d2", "ENTRY": "#d6e6fb", "NEECHE CLOSE": "#fde9c4",
+             "FAIL": "#f7d0d0", "JUMP": "#e6e6e6"}
+
+
+def events_jpg(results, when):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    evs = [e for r in results for e in r["events"]]
+    evs.sort(key=lambda e: (CAT_ORDER.index(e["cat"]), e["mkt"], e["evt"]))
+    cols = ["Category", "Mkt", "Strike", "Level", "Entry", "Entry px", "Event time", "Result", "Candles", "Level history"]
+    rows = [[e["cat"], e["mkt"], e["strike"], e["level"], e["entry_t"], e["entry"], e["evt"], e["res"], e["cn"], e["hist"]] for e in evs]
+    sub = " | ".join(f"{r['market']} spot {r['spot']:.2f} (exp {r['exp']})" for r in results)
+    cnt = " | ".join(f"{c}: {sum(1 for e in evs if e['cat'] == c)}" for c in CAT_ORDER if any(e["cat"] == c for e in evs))
+    h = 1.3 + 0.30 * (len(rows) + 1)
+    fig = plt.figure(figsize=(14, h))
+    fig.text(0.5, 1 - 0.35 / h, f"MONGRE LEVELS - 5m update {when} IST", ha="center", fontsize=14, fontweight="bold")
+    fig.text(0.5, 1 - 0.68 / h, sub, ha="center", fontsize=9.5)
+    fig.text(0.5, 1 - 0.95 / h, cnt, ha="center", fontsize=9.5, fontweight="bold")
+    ax = fig.add_axes([0.01, 0.01, 0.98, (0.30 * (len(rows) + 1)) / h]); ax.axis("off")
+    tb = ax.table(cellText=rows, colLabels=cols, cellLoc="center", bbox=[0, 0, 1, 1])
+    tb.auto_set_font_size(False); tb.set_fontsize(9)
+    for (i, j), cell in tb.get_celld().items():
+        if i == 0:
+            cell.set_facecolor("#1f3b57"); cell.set_text_props(color="white", fontweight="bold")
+        else:
+            cell.set_facecolor(CAT_COLOR.get(rows[i - 1][0], "white"))
+            if j == 0:
+                cell.set_text_props(fontweight="bold")
+    out = os.path.join(LVL, "update.jpg")
+    fig.savefig(out, dpi=130, bbox_inches="tight", pil_kwargs={"quality": 92})
+    plt.close(fig)
+    return out
+
+
+def send_updates(results):
+    evs = [e for r in results for e in r["events"]]
+    if not evs:
+        return
+    when = now().strftime("%H:%M")
+    CH = 45                       # ek photo me max 45 row
+    chunks = [evs[i:i + CH] for i in range(0, len(evs), CH)]
+    for k, ch in enumerate(chunks):
+        res = [{**r, "events": [e for e in ch if e["mkt"] == r["market"]]} for r in results]
+        tag = f" ({k + 1}/{len(chunks)})" if len(chunks) > 1 else ""
+        cap = " | ".join(f"{c} {sum(1 for e in ch if e['cat'] == c)}" for c in CAT_ORDER if any(e["cat"] == c for e in ch))
+        tg_photo(events_jpg(res, when + tag), f"5m update {when}{tag}: {cap}")
+
+
 
 
 def tg_doc(path, caption=""):
@@ -506,20 +558,34 @@ def main():
             if time.time() - T0 + wait > JOB_BUDGET_S:
                 break
             listen(wait)
+            res = []
             for m in MARKETS:
                 try:
-                    process(m, st)
+                    r = process(m, st)
+                    if r:
+                        res.append(r)
                 except Exception:
                     traceback.print_exc()
                     fetch_angel._SESSION["sc"] = None
+            try:
+                send_updates(res)
+            except Exception:
+                traceback.print_exc()
             save_state(st)
             continue
         if wd < 5 and hm >= (15, 31) and st.get("eod") != today:
+            res = []
             for m in MARKETS:
                 try:
-                    process(m, st, final=True, full=True)
+                    r = process(m, st, final=True, full=True)
+                    if r:
+                        res.append(r)
                 except Exception:
                     traceback.print_exc()
+            try:
+                send_updates(res)
+            except Exception:
+                traceback.print_exc()
             if today not in st.get("backfilled", []) and not st.get("backfilled"):
                 try:
                     k = backfill(st)
