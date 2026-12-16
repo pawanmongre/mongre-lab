@@ -147,7 +147,7 @@ def stats():
     if not os.path.exists(SIGNALS):
         return {}
     s = pd.read_csv(SIGNALS)
-    s = s[s["outcome"].isin(["A", "B", "C"])]
+    s = s[s["outcome"].isin(["A", "B", "C"]) & (s["day"].astype(str) < now().strftime("%Y-%m-%d"))]   # aaj ka adhoora din nahi
     res = {}
     for lv, g in s.groupby("level"):
         n = len(g); a = int((g["outcome"] == "A").sum()); b = int((g["outcome"] == "B").sum()); c = int((g["outcome"] == "C").sum())
@@ -217,6 +217,11 @@ def process(market, st, final=False, full=False, silent=False):
             prev = st["alerted"].get(key)
             cur = s["outcome"] if s["outcome"] != "OPEN" else ("OPEN_BREACH" if s["breached"] else "OPEN")
             if prev == cur or silent:
+                continue
+            # evt time: kab hua? 15 min se purana ho to chupchaap darj karo (restart par poora din dobara na aaye)
+            evt_t = {"A": s.get("hit_t"), "B": s.get("hit_t"), "OPEN_BREACH": s.get("first_breach_t")}.get(cur) or s["entry_t"]
+            if not final and evt_t and datetime.strptime(str(evt_t), "%Y-%m-%d %H:%M").replace(tzinfo=IST) < n - timedelta(minutes=15):
+                st["alerted"][key] = cur
                 continue
             x = hist.get(s["level"])
             hh = f"{100 * (x['A'] + x['B']) / x['n']:.0f}% ({x['n']})" if x else "-"
@@ -323,7 +328,7 @@ def table_png(day=None):
     allr = pd.read_csv(SIGNALS) if os.path.exists(SIGNALS) else pd.DataFrame(
         columns=["market", "strike", "cp", "day", "level", "entry_t", "entry", "outcome", "hit_t", "candles_to_hit", "breached", "min_after"])
     td = allr[allr["day"] == day].copy()
-    done_all = allr[allr["outcome"].isin(["A", "B", "C"])]
+    done_all = allr[allr["outcome"].isin(["A", "B", "C"]) & (allr["day"].astype(str) < day)]   # pichhle poore din
     # summary rows
     srows = []
     for trig, tgt in LEVELS:
