@@ -78,7 +78,16 @@ def collect():
     n = L.now()
     trades = []
     for m in L.MARKETS:
-        spot, _, _ = L.chain(m)
+        spot = None
+        for a in range(4):
+            try:
+                spot, _, _ = L.chain(m); break
+            except Exception as ex:
+                print("chain retry", ex); time.sleep(5); L.fetch_angel._SESSION["sc"] = None
+        if spot is None:
+            ex_, tk = instruments.index_token(m)
+            ic = L.candles_today(tk, ex_, n - timedelta(days=5), n)
+            spot = ic[-1]["c"]
         opts = [o for o in c["options"] if o["n"] == m]
         today = n.date()
         exps = sorted({datetime.strptime(o["e"], "%d%b%Y").date() for o in opts if datetime.strptime(o["e"], "%d%b%Y").date() >= today})[:2]
