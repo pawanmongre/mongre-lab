@@ -45,8 +45,9 @@ def sim(cs, i0, trig, tgt, qty, stop, trail):
         if be and not hit and k["l"] <= entry + 1:
             return entry + 1, j
         if hit:
-            if trail == "pts2":
-                ts = max(tgt - 2, peak - 2)
+            if trail.startswith("pts"):
+                tn = float(trail[3:])
+                ts = max(tgt - tn, peak - tn)
                 if k["l"] <= ts:
                     return ts, j
                 peak = max(peak, k["h"])
