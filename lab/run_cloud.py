@@ -164,6 +164,37 @@ def daily_summary(meta):
     meta["last_summary"] = today
 
 
+def status_ping(meta):
+    """Har 3 ghante chhota status — taaki pata rahe khoj chal rahi hai."""
+    import time as _t
+    if _t.time() - meta.get("last_status_ts", 0) < 3 * 3600 - 600:
+        return
+    import pandas as pd
+    n = now_ist()
+    today = n.strftime("%Y-%m-%d")
+    lines = [f"🔎 MONGRE HUNT chal raha hai — {n.strftime('%d %b %H:%M')} IST"]
+    spent = 0.0
+    for m in ("NIFTY", "SENSEX"):
+        csv = os.path.join(RES, m, lab.RESULTS_FILE)
+        sp = os.path.join(RES, m, lab.STATE_FILE)
+        if os.path.exists(sp):
+            spent += json.load(open(sp, encoding="utf-8")).get("spend", {}).get(n.strftime("%Y-%m"), 0.0)
+        if not os.path.exists(csv):
+            continue
+        a = pd.read_csv(csv, encoding="utf-8-sig")
+        t = a[a["time_ist"].astype(str).str.startswith(today)]
+        vc = a["verdict"].value_counts().to_dict()
+        best = a.assign(p=a["attacks_passed"] / a["attacks_total"]).sort_values("p", ascending=False).head(1)
+        bp = f"{int(best.iloc[0]['attacks_passed'])}/{int(best.iloc[0]['attacks_total'])}" if len(best) else "-"
+        lines.append(f"{m}: aaj {len(t)} logic | kul {len(a)} | CHAMPION {vc.get('CHAMPION', 0)}, "
+                     f"SURVIVOR {vc.get('SURVIVOR', 0)}, WEAK {vc.get('WEAK', 0)}, REJECT {vc.get('REJECT', 0)} | "
+                     f"sabse kareeb {bp} hamle jhele")
+    lines.append(f"AI kharcha is mahine: ${spent:.4f} / ${lab.MONTHLY_BUDGET_USD}")
+    lines.append(f"Option-chain recorder: {oi_collector.days_collected()} din jama")
+    tg("\n".join(lines))
+    meta["last_status_ts"] = _t.time()
+
+
 def heartbeat(meta):
     today = now_ist().strftime("%Y-%m-%d")
     if meta.get("last_heartbeat") == today:
@@ -211,7 +242,7 @@ def main():
             lab.run_rounds(m, data, os.path.join(RES, m), PROVIDER, half[m], tb, on_event)
         except Exception:
             traceback.print_exc()
-    for fn in (daily_summary, heartbeat):
+    for fn in (daily_summary, status_ping, heartbeat):
         try:
             fn(meta)
         except Exception:
