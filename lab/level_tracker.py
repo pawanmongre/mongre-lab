@@ -74,7 +74,8 @@ def signals_for_day(candles, final=False):
                            "breached": False, "first_breach_t": None, "min_after": k["c"], "outcome": "OPEN",
                            "hit_t": None, "candles_to_hit": None}
                     if k["c"] >= tgt:
-                        sig["outcome"] = "JUMP"; out.append(sig); sig = None
+                        sig["outcome"] = "JUMP"; sig["exit_px"] = None; sig["exit_t"] = None
+                        out.append(sig); sig = None
                 continue
             # entry ke baad wali candles
             sig["min_after"] = min(sig["min_after"], k["l"])
@@ -82,6 +83,7 @@ def signals_for_day(candles, final=False):
                 sig["outcome"] = "B" if sig["breached"] else "A"
                 sig["hit_t"] = k["t"]
                 sig["candles_to_hit"] = i - [x["t"] for x in candles].index(sig["entry_t"])
+                sig["exit_px"] = float(tgt); sig["exit_t"] = k["t"]
                 out.append(sig); sig = None
                 continue
             if k["c"] < trig and not sig["breached"]:
@@ -90,6 +92,8 @@ def signals_for_day(candles, final=False):
         if sig is not None:
             if final:
                 sig["outcome"] = "C"
+            sig["exit_px"] = candles[-1]["c"]          # C: din ka aakhri close | OPEN: abhi ka aakhri close
+            sig["exit_t"] = candles[-1]["t"]
             out.append(sig)
     return out
 
@@ -178,12 +182,12 @@ def save_signals(rows):
 def rows_from(market, o, exp, sigs):
     return [{"market": market, "symbol": o["s"], "token": str(o["t"]), "strike": o["k"], "cp": o["cp"], "expiry": str(exp),
              "day": s["entry_t"][:10], **{k: s[k] for k in ("level", "entry_t", "entry", "outcome", "hit_t",
-                                                           "candles_to_hit", "breached", "first_breach_t", "min_after")}}
+                                                           "candles_to_hit", "breached", "first_breach_t", "min_after", "exit_px", "exit_t")}}
             for s in sigs]
 
 
 # ───────────────────────── live loop ─────────────────────────
-def process(market, st, final=False, full=False):
+def process(market, st, final=False, full=False, silent=False):
     spot, exp, ch = chain(market)
     if not ch:
         print(market, "chain nahi"); return
@@ -212,7 +216,7 @@ def process(market, st, final=False, full=False):
             key = f"{market}|{o['t']}|{s['level']}|{s['entry_t']}"
             prev = st["alerted"].get(key)
             cur = s["outcome"] if s["outcome"] != "OPEN" else ("OPEN_BREACH" if s["breached"] else "OPEN")
-            if prev == cur:
+            if prev == cur or silent:
                 continue
             x = hist.get(s["level"])
             hh = f"{100 * (x['A'] + x['B']) / x['n']:.0f}% ({x['n']})" if x else "-"
@@ -405,12 +409,23 @@ def tg_photo(path, caption=""):
 
 
 HELP = ("🤖 Commands:\n/status — aaj ka level record (photo table, abhi tak ka)\n"
+        "/pnl — har signal par trade: 1 lot P&L, 2 lot P&L, ek saath max fund (3 photo)\n"
         "/hunt — MONGRE HUNT (logic khoj) ka haal\n/best — khoj ke top logic\n/report — khoj ki Excel\n/help — ye list")
 
 
 def handle_cmd(text):
     cmd = text.strip().split()[0].split("@")[0].lower().lstrip("/") if text.strip() else ""
-    if cmd in ("status", "levels", "level"):
+    if cmd in ("pnl", "p&l", "profit"):
+        import pnl_report
+        tg("⏳ P&L bana raha hoon — poore din ka data dobara padh raha hoon (lagbhag 1 minute)...")
+        for m in MARKETS:
+            try:
+                process(m, CUR_STATE, full=True, silent=True)
+            except Exception:
+                traceback.print_exc()
+        for f, cap in pnl_report.make_all(SIGNALS, LVL, now()):
+            tg_photo(f, cap)
+    elif cmd in ("status", "levels", "level"):
         tg_photo(table_png(), "A = seedha target | B = trigger ke neeche close ke baad target | C = fail | Open = abhi chalu")
     elif cmd in ("hunt", "best", "report"):
         try:
@@ -434,6 +449,7 @@ def handle_cmd(text):
 
 
 HUNT_ASOF = now().strftime("%d %b %H:%M")
+CUR_STATE = {"alerted": {}}
 OFFSET = os.path.join(LVL, "tg_offset.json")
 
 
@@ -507,7 +523,14 @@ def eod_report(st):
         txt = "\n".join(det)
         for i in range(0, len(txt), 3900):
             tg(txt[i:i + 3900])
-    # 3) CSV file
+    # 3) P&L photos
+    try:
+        import pnl_report
+        for f, cap in pnl_report.make_all(SIGNALS, LVL, now()):
+            tg_photo(f, "DIN KA " + cap)
+    except Exception:
+        traceback.print_exc()
+    # 4) CSV file
     if len(allr):
         out = os.path.join(LVL, f"level_signals_{today}.csv")
         allr[allr["day"] == today].to_csv(out, index=False)
@@ -545,8 +568,10 @@ def backfill(st):
 
 
 def main():
+    global CUR_STATE
     os.makedirs(LVL, exist_ok=True)
     st = load_state()
+    CUR_STATE = st
     while time.time() - T0 < JOB_BUDGET_S:
         n = now()
         wd, hm = n.weekday(), (n.hour, n.minute)

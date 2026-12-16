@@ -50,6 +50,9 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID:   ${{ secrets.TELEGRAM_CHAT_ID }}
           JOB_BUDGET_S:       "20400"
+          NIFTY_LOT:          "65"
+          SENSEX_LOT:         "20"     # Jan-2027 expiry se 25
+          CHARGE_PER_ORDER:   "37"
         run: python lab/level_tracker.py
 
       - name: Save tracker data
