@@ -585,6 +585,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--env", default=None)
     ap.add_argument("--check", action="store_true", help="sirf login + IP + Telegram test, koi order nahi")
+    ap.add_argument("--test-order", action="store_true", help="SBIN 1 share LIMIT BUY (LTP se 3% neeche) — Angel tak order pahunchta hai ya nahi")
     a = ap.parse_args()
     if not ON_GITHUB:
         try:
@@ -592,6 +593,27 @@ if __name__ == "__main__":
             load_dotenv(a.env or os.path.join(os.getcwd(), ".env"))
         except ImportError:
             pass
+    if a.test_order:
+        b = Bot(a.env); b.login()
+        q = b.call("ltpData", "NSE", "SBIN-EQ", "3045") or {}
+        ltp = float(((q.get("data") or {}).get("ltp")) or 0)
+        px = tick(ltp * 0.97) if ltp else 100.0
+        prm = {"variety": "NORMAL", "tradingsymbol": "SBIN-EQ", "symboltoken": "3045", "transactiontype": "BUY",
+               "exchange": "NSE", "ordertype": "LIMIT", "producttype": "INTRADAY", "duration": "DAY",
+               "price": f"{px:.2f}", "squareoff": "0", "stoploss": "0", "quantity": "1"}
+        r = b.sc.placeOrderFullResponse(prm)
+        oid = ((r or {}).get("data") or {}).get("orderid")
+        time.sleep(3)
+        st = ""
+        if oid:
+            for x in (b.call("orderBook") or {}).get("data") or []:
+                if str(x.get("orderid")) == str(oid):
+                    st = f"{x.get('status')} | {x.get('text')}"
+            if "open" in st.lower() or "pending" in st.lower():
+                b.call("cancelOrder", oid, "NORMAL"); st += " -> CANCEL kar diya"
+        msg = (f"🧪 TEST ORDER SBIN 1 share LIMIT BUY @ {px:.2f} (LTP {ltp:.2f})\n"
+               f"Order ID: {oid or 'NAHI MILA'}\nAngel jawab: {st or json.dumps(r)[:300]}")
+        print(msg); b.tg(msg); sys.exit(0)
     if a.check:
         b = Bot(a.env)
         try:
