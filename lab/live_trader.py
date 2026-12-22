@@ -584,6 +584,7 @@ class Bot:
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--env", default=None)
+    ap.add_argument("--check", action="store_true", help="sirf login + IP + Telegram test, koi order nahi")
     a = ap.parse_args()
     if not ON_GITHUB:
         try:
@@ -591,6 +592,21 @@ if __name__ == "__main__":
             load_dotenv(a.env or os.path.join(os.getcwd(), ".env"))
         except ImportError:
             pass
+    if a.check:
+        b = Bot(a.env)
+        try:
+            ip = requests.get("https://api.ipify.org", timeout=15).text.strip()
+        except Exception as e:
+            ip = f"? ({e})"
+        try:
+            b.login(); cash = b.broker_cash(); lg = "OK"
+        except Exception as e:
+            cash = None; lg = f"FAIL: {str(e)[:150]}"
+        msg = (f"🔎 MONGRE CHECK | mode {b.mode} | Angel login {lg} | free cash Rs {cash if cash is not None else '?'}\n"
+               f"Is phone/PC ka IP: {ip}  (Angel me registered IP yahi hona chahiye)\n"
+               f"SL {SL_PCT * 100:.0f}% | entry close se max {MAX_CHASE:.0f} pt | fund cap Rs {b.cap_limit:,.0f}")
+        print(msg); b.tg(msg)
+        sys.exit(0)
     try:
         while True:
             b = Bot(a.env)
