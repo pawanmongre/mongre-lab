@@ -428,16 +428,19 @@ def trade_report():
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    rows = [[x["t"][:5], x["s"], x["lv"], x["qty"], f"{x['in']:.2f}", f"{x['out']:.2f}", x["why"], f"{x['net']:+,.2f}"] for x in c]
-    rows += [[p["entry_t"][:5], p["o"]["s"], f"{p['trig']}->{p['tgt']}", p["qty"], f"{p['fill']:.2f}", "-", "KHULA", "-"] for p in op]
+    rows = [[x.get("e_t", "")[:5] + "-" + x["t"][:5], x["s"], x["lv"], x["qty"], f"{x['in']:.2f}", f"{x['out']:.2f}", x["why"],
+             f"{x.get('gross', x['net']):+,.2f}", f"{x.get('chg', 0):,.2f}", f"{x['net']:+,.2f}"] for x in c]
+    rows += [[p["entry_t"][:5], p["o"]["s"], f"{p['trig']}->{p['tgt']}", p["qty"], f"{p['fill']:.2f}", "-", "KHULA", "-", "-", "-"] for p in op]
     net = sum(x["net"] for x in c)
-    rows.append(["TOTAL", f"{len(c)} band, {len(op)} khule", "", "", "", "", f"jeet {sum(1 for x in c if x['net'] > 0)}/haar {sum(1 for x in c if x['net'] <= 0)}", f"{net:+,.2f}"])
-    cols = ["Exit/Entry", "Option", "Level", "Qty", "Entry", "Exit", "Kaise", "Net Rs"]
+    gsum = sum(x.get("gross", x["net"]) for x in c); csum = sum(x.get("chg", 0) for x in c)
+    rows.append(["TOTAL", f"{len(c)} band, {len(op)} khule", "", "", "", "", f"jeet {sum(1 for x in c if x['net'] > 0)}/haar {sum(1 for x in c if x['net'] <= 0)}",
+                 f"{gsum:+,.2f}", f"{csum:,.2f}", f"{net:+,.2f}"])
+    cols = ["Entry-Exit", "Option", "Level", "Qty", "Entry", "Exit", "Kaise", "Gross Rs", "Charges Rs", "Net Rs"]
     h = 1.3 + 0.3 * (len(rows) + 1)
     fig = plt.figure(figsize=(14, h))
     fig.text(.5, 1 - .35 / h, f"MONGRE TRADER - {st.get('day')} | fund Rs {st.get('cap') or 0:,.0f} | NET Rs {net:,.2f} (charges shamil)",
              ha="center", fontsize=13, fontweight="bold")
-    fig.text(.5, 1 - .7 / h, "Niyam: pehle 2 lot, fund kam to 1 lot | SL 25% | target ke baad 1pt trail", ha="center", fontsize=9.5, color="#444")
+    fig.text(.5, 1 - .7 / h, "Niyam: pehle 2 lot, fund kam to 1 lot | SL 18% | target ke baad 1pt trail | charges Angel ke hisaab se", ha="center", fontsize=9.5, color="#444")
     ax = fig.add_axes([.01, .01, .98, .3 * (len(rows) + 1) / h]); ax.axis("off")
     tb = ax.table(cellText=rows, colLabels=cols, cellLoc="center", bbox=[0, 0, 1, 1]); tb.auto_set_font_size(False); tb.set_fontsize(9)
     for (i, j), cell in tb.get_celld().items():
@@ -445,11 +448,11 @@ def trade_report():
             cell.set_facecolor("#1f3b57"); cell.set_text_props(color="white", fontweight="bold")
         elif rows[i - 1][0] == "TOTAL":
             cell.set_facecolor("#e8eef5"); cell.set_text_props(fontweight="bold")
-        elif j == 7 and rows[i - 1][7] not in ("-",):
-            cell.set_facecolor("#dff3e3" if not rows[i - 1][7].startswith("-") else "#f9e0e0")
+        elif j in (7, 9) and rows[i - 1][j] not in ("-",):
+            cell.set_facecolor("#dff3e3" if not rows[i - 1][j].startswith("-") else "#f9e0e0")
     out = os.path.join(LVL, "trades.jpg")
     fig.savefig(out, dpi=130, bbox_inches="tight", pil_kwargs={"quality": 92}); plt.close(fig)
-    tg_photo(out, f"Trader aaj: {len(c)} band trade, {len(op)} khule | NET Rs {net:,.2f}")
+    tg_photo(out, f"Trader aaj: {len(c)} band, {len(op)} khule | gross Rs {gsum:+,.2f} | charges Rs {csum:,.2f} | realised NET Rs {net:+,.2f}")
 
 
 def handle_cmd(text):

@@ -35,7 +35,7 @@ b.tg = lambda t: _tg("🧪 TEST (nakli data, koi asli order nahi)\n" + t)
 b.day = clock["t"].strftime("%Y-%m-%d"); b.st = b.load_state(); b.st["cap"] = 50000.0
 b.chain = {}; b.chain_at = 0; b.last_candle_check = None
 M.time.sleep = lambda s: None
-b.tg(f"▶ MONGRE LEVEL [PAPER] shuru | aaj ka fund Rs 50,000.00\nNiyam: har level pehle 2 lot, fund kam to 1 lot | SL 25% | target ke baad 1pt trail | 15:20 sab band")
+b.tg(f"▶ MONGRE LEVEL [PAPER] shuru | aaj ka fund Rs 50,000.00\nNiyam: har level pehle 2 lot, fund kam to 1 lot | SL 18% | target ke baad 1pt trail | 15:20 sab band")
 b.check_signals()
 def walk(tok, pxs):
     for px in pxs:

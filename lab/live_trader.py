@@ -2,16 +2,15 @@
 # -*- coding: utf-8 -*-
 """
 MONGRE LEVEL LIVE (GitHub)  —  PAPER: seedha | LIVE: ANGEL_PROXY (fixed-IP proxy) zaroori
-(PC version: aapke PC par bhi chal sakti hai) (registered static IP se hi asli order jaate hain)
+(PC par: registered static IP wale network se LIVE asli order; .env isi folder me)
 
-NIYAM A (aapka chuna hua):
-  Level (5m CLOSE trigger ke upar cross)  85->95, 95->103, 110->120  = 1 lot
-                                          130->145, 145->165         = 2 lot
-  SL      : entry fill price se 25% neeche  (exchange par SL-LIMIT order — PC band ho tab bhi SL rahe)
-  Target  : chhoone ke baad 1 point ka trailing SL (SL order ka trigger upar khiskaya jaata hai)
-  Fund    : roz max Rs 50,000  (aur Angel me jitna free cash ho, dono me jo kam ho)
-            din me ghate hue paise se trade, munafe ka extra paisa use nahi
-            fund kam pade to signal chhod do
+NIYAM (aapka chuna hua):
+  Level (5m CLOSE trigger ke upar cross)  85->95, 95->103, 110->120, 130->145, 145->165
+  Lot     : har level par pehle 2 lot; fund kam ho to turant 1 lot; LIVE me Angel reject kare to 1 lot dobara
+  SL      : entry fill price se 18% neeche  (exchange par SL-LIMIT order)
+  Target  : chhoone ke baad 1 point ka trailing SL
+  Fund    : roz max Rs 50,000; din me ghate hue paise se trade, munafe ka extra paisa use nahi
+  Charges : Angel One pricing page ke hisaab se har order (brokerage 20 + exchange + STT 0.15% sell + stamp + SEBI + GST)
   Samay   : entry 09:20 - 15:10, sab band 15:20
   Order   : sirf LIMIT / SL-LIMIT (SEBI: algo me MARKET aur IOC mana)
   Market  : NIFTY (NFO) + SENSEX (BFO), nazdeeki expiry, ATM +-10 strike, CE + PE
@@ -36,18 +35,47 @@ HERE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
 os.makedirs(HERE, exist_ok=True)
 STATE_FILE = os.path.join(HERE, "mongre_level_state.json")
 LOG_FILE = os.path.join(HERE, "mongre_level_log.txt")
-JOB_BUDGET_S = int(os.getenv("JOB_BUDGET_S", str(5 * 3600 + 40 * 60)))
+ON_GITHUB = os.getenv("GITHUB_ACTIONS") == "true"
+JOB_BUDGET_S = int(os.getenv("JOB_BUDGET_S", str(5 * 3600 + 40 * 60 if ON_GITHUB else 23 * 3600)))
 T0 = time.time()
 
 LEVELS = [(85, 95), (95, 103), (110, 120), (130, 145), (145, 165)]
 LOTS = {85: 2, 95: 2, 110: 2, 130: 2, 145: 2}   # pehle 2 lot; fund kam ho to turant 1 lot
 MIN_LOTS = 1
-SL_PCT = 0.25
+SL_PCT = float(os.getenv("MONGRE_SL_PCT", "0.18"))   # entry se 18% neeche
 TRAIL = 1.0
 ENTRY_BUF = 0.50        # LIMIT BUY = LTP + 0.50 (bharne ke liye)
 SL_LIMIT_GAP = 2.00     # SL-LIMIT: price = trigger - 2.00
 EXIT_BUF = 1.00         # 15:20 exit LIMIT SELL = LTP - 1.00
-CHARGE = 37.0           # har order
+
+# ── Angel One charges (angelone.in/pricing, Options; STT Budget-2026 ke baad 0.15%) ──
+BROKERAGE = 20.0                                   # Rs per executed order
+TXN = {"NFO": 0.000355299, "BFO": 0.000325}        # NSE 0.0355299% | BSE Sensex options 0.0325% (premium par, buy+sell)
+STT_SELL = 0.0015                                  # 0.15% sirf sell side (premium)
+STAMP_BUY = 0.00003                                # 0.003% sirf buy side
+SEBI = 10 / 1e7                                    # Rs 10 per crore
+IPFT = {"NFO": 0.000000001, "BFO": 0.0}            # NSE 0.0000001%
+GST = 0.18                                         # brokerage + txn + SEBI + IPFT par
+
+
+def charges(seg, side, value):
+    """Ek order ke charges (Rs). value = premium x qty."""
+    b = BROKERAGE
+    t = value * TXN.get(seg, TXN["NFO"])
+    se = value * SEBI
+    ip = value * IPFT.get(seg, 0.0)
+    g = GST * (b + t + se + ip)
+    stt = value * STT_SELL if side == "SELL" else 0.0
+    st = value * STAMP_BUY if side == "BUY" else 0.0
+    tot = b + t + se + ip + g + stt + st
+    return {"brok": round(b, 2), "txn": round(t, 2), "sebi": round(se + ip, 2), "gst": round(g, 2),
+            "stt": round(stt, 2), "stamp": round(st, 2), "total": round(tot, 2)}
+
+
+def chg_line(c, side):
+    x = f"brokerage {c['brok']:.2f} + exchange {c['txn']:.2f} + GST {c['gst']:.2f} + SEBI {c['sebi']:.2f}"
+    x += f" + stamp {c['stamp']:.2f}" if side == "BUY" else f" + STT {c['stt']:.2f}"
+    return x
 ENTRY_FROM, ENTRY_TILL, SQUARE_OFF = (9, 20), (15, 10), (15, 20)
 BAND = (60.0, 200.0)    # in premium wale strike hi dekhe jaate hain
 SCRIP_URL = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
@@ -76,7 +104,7 @@ class Bot:
         self.proxy = os.getenv("ANGEL_PROXY", "").strip()
         if self.mode == "LIVE" and os.getenv("MONGRE_LEVEL_CONFIRM") != "I_UNDERSTAND_REAL_ORDERS":
             self.mode = "PAPER"
-        if self.mode == "LIVE" and not self.proxy:
+        if self.mode == "LIVE" and not self.proxy and ON_GITHUB:
             # GitHub ka IP registered nahi — bina static-IP proxy ke asli order reject honge
             self.mode = "PAPER"
             self.no_proxy_note = True
@@ -111,7 +139,7 @@ class Bot:
             s = json.load(open(STATE_FILE, encoding="utf-8"))
             if s.get("day") == self.day:
                 return s
-        return {"day": self.day, "cap": None, "realized": 0.0, "positions": [], "closed": [], "seen": []}
+        return {"day": self.day, "cap": None, "realized": 0.0, "gross": 0.0, "charges": 0.0, "positions": [], "closed": [], "seen": []}
 
     def save(self):
         json.dump(self.st, open(STATE_FILE, "w", encoding="utf-8"), indent=1)
@@ -261,29 +289,30 @@ class Bot:
     def try_entry(self, o, trig, tgt, close_px, ltp):
         price = tick((ltp if ltp else close_px) + ENTRY_BUF, up=True)
         use = self.usable()
-        if self.mode == "LIVE":
-            bc = self.broker_cash()
-            if bc is not None:
-                use = min(use, bc)
+
+        def need(n):
+            v = price * o["lot"] * n
+            return v + charges(o["seg"], "BUY", v)["total"]
         want = LOTS[trig]
         lots = want
-        while lots >= MIN_LOTS and price * o["lot"] * lots + CHARGE > use:
+        while lots >= MIN_LOTS and need(lots) > use:
             lots -= 1
         if lots < MIN_LOTS:
-            need1 = price * o["lot"] * MIN_LOTS + CHARGE
             self.tg(f"⏭ [{self.mode}] SIGNAL CHHODA (fund kam): {o['m']} {int(o['k'])} {o['cp']} {trig}->{tgt} | 1 lot ({o['lot']}) "
-                    f"@ {price:.2f} ke liye bhi Rs {need1:,.2f} chahiye, bacha Rs {use:,.2f}")
+                    f"@ {price:.2f} ke liye bhi Rs {need(MIN_LOTS):,.2f} chahiye (charge sahit), bacha Rs {use:,.2f}")
             self.st["seen"].append(f"SKIP|{o['t']}|{trig}")
             return
-        qty = o["lot"] * lots
         if lots < want:
-            need_w = price * o["lot"] * want + CHARGE
-            self.tg(f"↘ [{self.mode}] {want} lot ke liye Rs {need_w:,.2f} chahiye, bacha Rs {use:,.2f} → {lots} lot par shift")
-        oid = self.place(o, "BUY", qty, price)
-        if not oid:
-            return
-        fill = price if self.mode != "LIVE" else None
-        if self.mode == "LIVE":
+            self.tg(f"↘ [{self.mode}] {want} lot ke liye Rs {need(want):,.2f} chahiye, bacha Rs {use:,.2f} → {lots} lot par shift")
+        fill = None
+        while lots >= MIN_LOTS:
+            qty = o["lot"] * lots
+            oid = self.place(o, "BUY", qty, price)
+            if not oid:
+                return
+            if self.mode != "LIVE":
+                fill = price; break
+            rej = None
             for _ in range(20):                      # 20 sec tak bharne ka intezaar
                 time.sleep(1)
                 x = self.order_status(oid) or {}
@@ -291,21 +320,35 @@ class Bot:
                 if stt == "complete":
                     fill = float(x.get("averageprice") or price); break
                 if stt in ("rejected", "cancelled"):
-                    self.tg(f"❌ ENTRY {stt.upper()} {o['s']}: {x.get('text')}"); return
-            if fill is None:
-                self.cancel(oid, "NORMAL")
-                x = self.order_status(oid) or {}
-                if int(float(x.get("filledshares") or 0)) == 0:
-                    self.tg(f"⏳ ENTRY nahi bhara (20 sec) — cancel: {o['s']} @ {price:.2f}"); return
-                fill = float(x.get("averageprice") or price); qty = int(float(x.get("filledshares")))
+                    rej = f"{stt.upper()}: {x.get('text')}"; break
+            if fill is not None:
+                break
+            if rej:
+                self.tg(f"❌ [LIVE] ENTRY {lots} lot ({qty}) {o['s']} @ {price:.2f} Angel ne {rej}")
+                lots -= 1
+                if lots >= MIN_LOTS:
+                    self.tg(f"↘ [LIVE] ab {lots} lot try kar raha hoon")
+                continue
+            self.cancel(oid, "NORMAL")
+            x = self.order_status(oid) or {}
+            if int(float(x.get("filledshares") or 0)) == 0:
+                self.tg(f"⏳ [LIVE] ENTRY nahi bhara (20 sec) — cancel: {o['s']} @ {price:.2f}"); return
+            fill = float(x.get("averageprice") or price); qty = int(float(x.get("filledshares"))); break
+        if fill is None:
+            return
+        val = fill * qty
+        bc = charges(o["seg"], "BUY", val)
         sl = tick(fill * (1 - SL_PCT))
         sl_oid = self.place(o, "SELL", qty, tick(sl - SL_LIMIT_GAP), sl_trigger=sl)
-        pos = {"o": o, "trig": trig, "tgt": tgt, "qty": qty, "fill": fill, "cost": fill * qty + CHARGE, "sl": sl,
+        pos = {"o": o, "trig": trig, "tgt": tgt, "qty": qty, "lots": lots, "fill": fill, "val": round(val, 2),
+               "buy_chg": bc["total"], "cost": round(val + bc["total"], 2), "sl": sl,
                "sl_oid": sl_oid, "peak": fill, "hit": False, "entry_t": now().strftime("%H:%M:%S")}
         self.st["positions"].append(pos)
         self.save()
         self.tg(f"🟢 [{self.mode}] ENTRY {o['m']} {int(o['k'])} {o['cp']} | level {trig}->{tgt} | {lots} lot ({qty}) @ {fill:.2f}\n"
-                f"SL {sl:.2f} (25%) | target {tgt} ke baad 1pt trail | fund bacha Rs {self.usable():,.2f}")
+                f"Fund laga: premium Rs {val:,.2f} + buy charge Rs {bc['total']:,.2f} = Rs {val + bc['total']:,.2f}\n"
+                f"Charge: {chg_line(bc, 'BUY')}\n"
+                f"SL {sl:.2f} ({SL_PCT * 100:.0f}%) | target {tgt} ke baad 1pt trail | fund bacha Rs {self.usable():,.2f}")
 
     # ───────── position manage (har second) ─────────
     def manage(self):
@@ -348,21 +391,32 @@ class Bot:
                             self.tg(f"⚠⚠ GAP EXIT NAHI BHARA {p['o']['s']} — TURANT APP SE BECHIYE")
                             p["sl_oid"] = oid
             elif ltp <= p["sl"]:
-                exit_px = p["sl"]
+                exit_px = min(p["sl"], ltp)      # PAPER: trigger ya us waqt ka LTP, jo kam ho
             if exit_px is not None:
                 self.close(p, exit_px, "TRAIL" if p["hit"] else "SL")
         self.save()
 
     def close(self, p, px, why):
-        net = (px - p["fill"]) * p["qty"] - 2 * CHARGE
+        o = p["o"]
+        gross = (px - p["fill"]) * p["qty"]
+        buy_c = p.get("buy_chg") or charges(o["seg"], "BUY", p["fill"] * p["qty"])["total"]
+        sc = charges(o["seg"], "SELL", px * p["qty"])
+        chg = buy_c + sc["total"]
+        net = gross - chg
         self.st["realized"] += net
+        self.st["gross"] = self.st.get("gross", 0.0) + gross
+        self.st["charges"] = self.st.get("charges", 0.0) + chg
         self.st["positions"].remove(p)
-        self.st["closed"].append({"s": p["o"]["s"], "lv": f"{p['trig']}->{p['tgt']}", "qty": p["qty"], "in": p["fill"],
-                                  "out": px, "net": round(net, 2), "why": why, "t": now().strftime("%H:%M:%S")})
+        self.st["closed"].append({"s": o["s"], "lv": f"{p['trig']}->{p['tgt']}", "qty": p["qty"], "in": p["fill"],
+                                  "out": px, "gross": round(gross, 2), "chg": round(chg, 2), "net": round(net, 2),
+                                  "why": why, "t": now().strftime("%H:%M:%S"), "e_t": p.get("entry_t", "")})
         self.save()
-        self.tg(f"{'✅' if net > 0 else '🔻'} [{self.mode}] EXIT ({why}) {p['o']['m']} {int(p['o']['k'])} {p['o']['cp']} "
-                f"{p['trig']}->{p['tgt']} | {p['fill']:.2f} -> {px:.2f} x {p['qty']} | net Rs {net:,.2f}\n"
-                f"Aaj ka net Rs {self.st['realized']:,.2f} | fund bacha Rs {self.usable():,.2f}")
+        c = self.st["closed"]
+        self.tg(f"{'✅' if net > 0 else '🔻'} [{self.mode}] EXIT ({why}) {o['m']} {int(o['k'])} {o['cp']} "
+                f"{p['trig']}->{p['tgt']} | {p['fill']:.2f} -> {px:.2f} x {p['qty']}\n"
+                f"Gross Rs {gross:+,.2f} | charges Rs {chg:,.2f} (buy {buy_c:,.2f} + sell {sc['total']:,.2f}, STT {sc['stt']:.2f}) | NET Rs {net:+,.2f}\n"
+                f"AAJ ({len(c)} trade band): gross Rs {self.st['gross']:+,.2f} | charges Rs {self.st['charges']:,.2f} | "
+                f"realised NET Rs {self.st['realized']:+,.2f} | fund bacha Rs {self.usable():,.2f}")
 
     def square_off(self):
         lt = self.ltps([p["o"] for p in self.st["positions"]]) if self.st["positions"] else {}
@@ -410,6 +464,45 @@ class Bot:
         self.save()
 
     # ───────── main ─────────
+    def normalize_state(self):
+        """Purane (Rs 37/order wale) trade ko Angel charges ke hisaab se dobara ginna — ek hi baar."""
+        if self.st.get("chg_v") == 2:
+            return
+        g = cg = rz = 0.0
+        for x in self.st["closed"]:
+            seg = "BFO" if x["s"].startswith("SENSEX") else "NFO"
+            if "gross" not in x:
+                x["gross"] = round((x["out"] - x["in"]) * x["qty"], 2)
+                x["chg"] = round(charges(seg, "BUY", x["in"] * x["qty"])["total"] + charges(seg, "SELL", x["out"] * x["qty"])["total"], 2)
+                x["net"] = round(x["gross"] - x["chg"], 2)
+            g += x["gross"]; cg += x["chg"]; rz += x["net"]
+        for p in self.st["positions"]:
+            if "buy_chg" not in p:
+                p["buy_chg"] = charges(p["o"]["seg"], "BUY", p["fill"] * p["qty"])["total"]
+                p["cost"] = round(p["fill"] * p["qty"] + p["buy_chg"], 2)
+        old = self.st["realized"]
+        self.st.update({"gross": g, "charges": cg, "realized": rz, "chg_v": 2})
+        self.save()
+        if self.st["closed"] and abs(old - rz) > 0.005:
+            self.tg(f"🧮 [{self.mode}] Aaj ke {len(self.st['closed'])} band trade Angel ke asli charges se dobara gine:\n"
+                    f"gross Rs {g:+,.2f} | charges Rs {cg:,.2f} | realised NET Rs {rz:+,.2f} (pehle Rs 37/order se Rs {old:+,.2f} tha)")
+
+    def migrate_sl(self):
+        """Purane khule trade (25% SL) ko naye SL% par laao — sirf upar khiskta hai."""
+        msg = []
+        for p in self.st["positions"]:
+            if p["hit"]:
+                continue
+            new = tick(p["fill"] * (1 - SL_PCT))
+            if new > p["sl"] + 0.001:
+                old = p["sl"]
+                self.modify_sl(p, new)
+                if p["sl"] > old:
+                    msg.append(f"{p['o']['m']} {int(p['o']['k'])} {p['o']['cp']} {p['trig']}->{p['tgt']}: SL {old:.2f} → {p['sl']:.2f}")
+        if msg:
+            self.save()
+            self.tg(f"🔧 [{self.mode}] SL {SL_PCT * 100:.0f}% par shift (khule trade):\n" + "\n".join(msg))
+
     def wait_for_market(self):
         """Market ke bahar: agle din 09:08 tak (ya job budget tak) ruko. True = ab market time hai."""
         while time.time() - T0 < JOB_BUDGET_S - 60:
@@ -435,9 +528,10 @@ class Bot:
         if getattr(self, "no_proxy_note", False):
             self.tg("⚠ LIVE maanga gaya tha, lekin ANGEL_PROXY (fixed IP) secret nahi hai — GitHub se asli order reject honge, isliye PAPER chal raha hai.")
         if self.st["cap"] is None:
-            bc = self.broker_cash()
-            self.st["cap"] = min(self.cap_limit, bc) if (self.mode == "LIVE" and bc is not None) else self.cap_limit
+            self.st["cap"] = self.cap_limit          # LIVE me bhi 50k ke hisaab se order; Angel me paisa kam ho to Angel reject karega
             self.save()
+        self.normalize_state()
+        self.migrate_sl()
         if self.st.get("started") and self.st["positions"]:
             self.tg(f"🔄 [{self.mode}] naya GitHub job — khule trade {len(self.st['positions'])}, aaj ka net Rs {self.st['realized']:,.2f}")
         self.st["started"] = True; self.save()
@@ -445,7 +539,7 @@ class Bot:
             self.st["start_msg"] = True; self.save()
             self.tg(f"▶ MONGRE LEVEL [{self.mode}] shuru | aaj ka fund Rs {self.st['cap']:,.2f} (max {self.cap_limit:,.0f}"
                 f"{', Angel free cash ' + format(self.broker_cash() or 0, ',.2f') if self.mode == 'LIVE' else ''})\n"
-                f"Niyam: har level pehle 2 lot, fund kam to 1 lot | SL 25% | target ke baad 1pt trail | 15:20 sab band")
+                f"Niyam: har level pehle 2 lot, fund kam to 1 lot | SL {SL_PCT * 100:.0f}% | target ke baad 1pt trail | 15:20 sab band")
         last5 = None
         while True:
             n = now()
@@ -456,7 +550,9 @@ class Bot:
                 self.square_off()
                 c = self.st["closed"]
                 self.tg(f"🏁 [{self.mode}] DIN KHATAM | trade {len(c)} | jeet {sum(1 for x in c if x['net'] > 0)} | "
-                        f"haar {sum(1 for x in c if x['net'] <= 0)} | NET Rs {self.st['realized']:,.2f} (charges shamil)")
+                        f"haar {sum(1 for x in c if x['net'] <= 0)}\n"
+                        f"Gross Rs {self.st.get('gross', 0):+,.2f} | charges Rs {self.st.get('charges', 0):,.2f} | "
+                        f"realised NET Rs {self.st['realized']:+,.2f}")
                 self.st["done"] = True; self.save()
                 break
             slot = (n.hour * 60 + n.minute) // 5
@@ -477,9 +573,19 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--env", default=None)
     a = ap.parse_args()
+    if not ON_GITHUB:
+        try:
+            from dotenv import load_dotenv
+            load_dotenv(a.env or os.path.join(os.getcwd(), ".env"))
+        except ImportError:
+            pass
     try:
-        b = Bot(a.env)
-        b.run()
+        while True:
+            b = Bot(a.env)
+            b.run()
+            if ON_GITHUB:
+                break
+            time.sleep(60)           # PC: agle din ke liye fir se
         # din khatam hone ke baad bhi budget bacha ho to agle din tak ruko
         pass   # din khatam: job band, agla GitHub job agle din ka intezaar karega
     except KeyboardInterrupt:
