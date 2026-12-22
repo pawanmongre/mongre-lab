@@ -31,7 +31,8 @@ from datetime import datetime, timedelta, timezone
 import requests
 
 IST = timezone(timedelta(hours=5, minutes=30))
-HERE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "live")
+HERE = (os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "live") if os.getenv("GITHUB_ACTIONS") == "true"
+        else os.path.join(os.path.dirname(os.path.abspath(__file__)), "mongre_live"))     # PC: script ke folder me
 os.makedirs(HERE, exist_ok=True)
 STATE_FILE = os.path.join(HERE, "mongre_level_state.json")
 LOG_FILE = os.path.join(HERE, "mongre_level_log.txt")
