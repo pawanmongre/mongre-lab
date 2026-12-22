@@ -46,6 +46,7 @@ MIN_LOTS = 1
 SL_PCT = float(os.getenv("MONGRE_SL_PCT", "0.18"))   # entry se 18% neeche
 TRAIL = 1.0
 ENTRY_BUF = 0.50        # LIMIT BUY = LTP + 0.50 (bharne ke liye)
+MAX_CHASE = float(os.getenv("MONGRE_MAX_CHASE", "3.0"))   # candle close se itne point se zyada upar ho to entry nahi
 SL_LIMIT_GAP = 2.00     # SL-LIMIT: price = trigger - 2.00
 EXIT_BUF = 1.00         # 15:20 exit LIMIT SELL = LTP - 1.00
 
@@ -288,6 +289,14 @@ class Bot:
 
     # ───────── entry ─────────
     def try_entry(self, o, trig, tgt, close_px, ltp):
+        fl = self.ltps([o]).get(o["t"])                 # order se theek pehle taaza LTP
+        ltp = fl if fl else ltp
+        if ltp is not None and (ltp >= tgt or ltp > close_px + MAX_CHASE):
+            why = f"LTP {ltp:.2f} target {tgt} ke upar nikal chuka" if ltp >= tgt else \
+                  f"LTP {ltp:.2f} candle close {close_px:.2f} se {ltp - close_px:.2f} point upar (max {MAX_CHASE:.0f})"
+            self.tg(f"⏭ [{self.mode}] SIGNAL CHHODA (der ho gayi): {o['m']} {int(o['k'])} {o['cp']} {trig}->{tgt} | {why}")
+            self.st["seen"].append(f"LATE|{o['t']}|{trig}")
+            return
         price = tick((ltp if ltp else close_px) + ENTRY_BUF, up=True)
         use = self.usable()
 
@@ -441,7 +450,9 @@ class Bot:
         self.load_chain()
         allo = [o for m in self.chain for o in self.chain[m]]
         lt = self.ltps(allo)
-        cand = [o for o in allo if BAND[0] <= lt.get(o["t"], -1) <= BAND[1]]
+        # sirf wahi option jinka LTP kisi level ke paas (trigger-15 se target ke neeche) — scan tez, entry jaldi
+        cand = [o for o in allo if BAND[0] <= lt.get(o["t"], -1) <= BAND[1]
+                and any(tr - 15 <= lt[o["t"]] < tg for tr, tg in LEVELS)]
         n = now()
         for o in cand:
             cs = self.candles(o)
