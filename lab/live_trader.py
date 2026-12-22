@@ -46,7 +46,7 @@ MIN_LOTS = 1
 SL_PCT = float(os.getenv("MONGRE_SL_PCT", "0.18"))   # entry se 18% neeche
 TRAIL = 1.0
 ENTRY_BUF = 0.50        # LIMIT BUY = LTP + 0.50 (bharne ke liye)
-MAX_CHASE = float(os.getenv("MONGRE_MAX_CHASE", "3.0"))   # candle close se itne point se zyada upar ho to entry nahi
+MAX_CHASE = float(os.getenv("MONGRE_MAX_CHASE", "5.0"))   # candle close se itne point se zyada upar ho to entry nahi
 SL_LIMIT_GAP = 2.00     # SL-LIMIT: price = trigger - 2.00
 EXIT_BUF = 1.00         # 15:20 exit LIMIT SELL = LTP - 1.00
 
