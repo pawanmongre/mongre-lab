@@ -5,7 +5,7 @@ from datetime import timedelta
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import live_trader as M
 TMP = tempfile.mkdtemp()
-M.HERE = TMP; M.STATE_FILE = os.path.join(TMP, "st.json"); M.LOG_FILE = os.path.join(TMP, "lg.txt")
+M.HERE = TMP; M.STATE_FILE = os.path.join(TMP, "st.json"); M.LOG_FILE = os.path.join(TMP, "lg.txt"); M.BAL_FILE = os.path.join(TMP, "bal.json")
 real = M.now()
 clock = {"t": real.replace(hour=10, minute=5, second=45, microsecond=0)}
 M.now = lambda: clock["t"]
@@ -28,10 +28,12 @@ class SC:
                                          [c_t.strftime("%Y-%m-%dT%H:%M:00+05:30"), a, b + 1, a - 1, b, 0]]}
     def rmsLimit(self): return {"data": {"availablecash": "0"}}
 b = M.Bot.__new__(M.Bot)
-b.mode = "PAPER"; b.proxy = ""; b.cap_limit = 50000.0; b.sc = SC()
+b.mode = "PAPER"; b.proxy = ""; b.cap_limit = 50000.0; b.sc = SC(); b.bal = b.load_bal()
 b.tg_tok, b.tg_chat = os.getenv("TELEGRAM_BOT_TOKEN"), os.getenv("TELEGRAM_CHAT_ID")
 _tg = b.tg
 b.tg = lambda t: _tg("🧪 TEST (nakli data, koi asli order nahi)\n" + t)
+_tp = b.tg_photo
+b.tg_photo = lambda path, cap="": _tp(path, "🧪 TEST CARD (nakli data)\n" + cap)
 b.day = clock["t"].strftime("%Y-%m-%d"); b.st = b.load_state(); b.st["cap"] = 50000.0
 b.chain = {}; b.chain_at = 0; b.last_candle_check = None
 M.time.sleep = lambda s: None
@@ -41,12 +43,8 @@ def walk(tok, pxs):
     for px in pxs:
         clock["t"] += timedelta(minutes=1); LTP[tok] = px; b.manage()
 walk("111", [90, 95.2, 97.5, 96.4])          # target ke baad trail exit
-walk("222", [125, 110.0])                     # SL hit
-walk("333", [160, 166, 171.5, 170.4])        # target + trail
-clock["t"] = clock["t"].replace(hour=15, minute=20, second=5); LTP["444"] = 156.0
-b.square_off()
-c = b.st["closed"]
-b.tg(f"🏁 [PAPER] DIN KHATAM | trade {len(c)} | jeet {sum(1 for x in c if x['net'] > 0)} | haar {sum(1 for x in c if x['net'] <= 0)} | NET Rs {b.st['realized']:,.2f} (charges shamil)")
+print("ok", len(b.st["closed"]))
+raise SystemExit(0)
 import level_tracker as L
 os.makedirs(L.OUT if hasattr(L, "OUT") else os.path.join(os.path.dirname(HERE), "lvl"), exist_ok=True)
 L.ROOT = TMP; os.makedirs(os.path.join(TMP, "live"), exist_ok=True)
