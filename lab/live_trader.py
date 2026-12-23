@@ -465,9 +465,13 @@ class Bot:
                 f"━━━━━━━━━━━━━━━━━━━━━━\n"
                 f"Aaj        {len(c)} trade · NET {'+' if self.st['realized'] >= 0 else '-'} ₹{abs(self.st['realized']):,.2f}\n"
                 f"Fund       ₹{fund_now:,.2f}  ({'+' if fund_now >= base else '-'}{abs(fund_now - base):,.2f} on ₹{base:,.0f})\n"
-                f"Trade me   ₹{lk:,.2f}\n"
+                f"Open trade {len(self.st['positions'])} · laga ₹{lk:,.2f}\n"
                 f"Available  ₹{max(0.0, fund_now - lk):,.2f}"
                 f"</pre>")
+        if self.st["positions"]:
+            head += "\n<b>Khule trade:</b>\n" + "\n".join(
+                f"• {q['o']['m']} {int(q['o']['k'])} {q['o']['cp']} {q['trig']}→{q['tgt']} · {q['qty']} @ {q['fill']:.2f} · ₹{q['cost']:,.2f}"
+                for q in self.st["positions"][:6])
         sent = False
         try:
             from trade_card import trade_card
