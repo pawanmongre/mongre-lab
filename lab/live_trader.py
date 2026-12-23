@@ -585,6 +585,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--env", default=None)
     ap.add_argument("--check", action="store_true", help="sirf login + IP + Telegram test, koi order nahi")
+    ap.add_argument("--test-option", action="store_true", help="NIFTY ATM CE 1 lot LIMIT BUY (LTP se 20 pct neeche) phir cancel")
     ap.add_argument("--test-order", action="store_true", help="SBIN 1 share LIMIT BUY (LTP se 3 pct neeche) — Angel tak order pahunchta hai ya nahi")
     a = ap.parse_args()
     if not ON_GITHUB:
@@ -593,6 +594,25 @@ if __name__ == "__main__":
             load_dotenv(a.env or os.path.join(os.getcwd(), ".env"))
         except ImportError:
             pass
+    if a.test_option:
+        b = Bot(a.env); b.login(); b.load_chain()
+        ch = sorted([x for x in b.chain["NIFTY"] if x["cp"] == "CE"], key=lambda x: x["k"])
+        o = ch[len(ch) // 2]
+        ltp = b.ltps([o]).get(o["t"]) or 0.0
+        px = max(0.05, tick(ltp * 0.8)) if ltp else 1.0
+        if b.mode != "LIVE":
+            print("mode LIVE nahi hai — .env me MONGRE_LEVEL_MODE=LIVE aur CONFIRM chahiye"); sys.exit(1)
+        oid = b.place(o, "BUY", o["lot"], px)
+        time.sleep(3)
+        st = ""
+        if oid:
+            x = b.order_status(oid) or {}
+            st = f"{x.get('status')} | {x.get('text')}"
+            if any(w in st.lower() for w in ("open", "pending", "trigger")):
+                b.cancel(oid, "NORMAL"); st += " -> CANCEL kar diya"
+        msg = (f"🧪 TEST OPTION ORDER {o['s']} 1 lot ({o['lot']}) LIMIT BUY @ {px:.2f} (LTP {ltp:.2f})\n"
+               f"Order ID: {oid or 'NAHI MILA (upar ORDER FAIL dekho)'}\nAngel jawab: {st}")
+        print(msg); b.tg(msg); sys.exit(0)
     if a.test_order:
         b = Bot(a.env); b.login()
         q = b.call("ltpData", "NSE", "SBIN-EQ", "3045") or {}
