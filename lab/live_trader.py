@@ -35,6 +35,7 @@ HERE = (os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         else os.path.join(os.path.dirname(os.path.abspath(__file__)), "mongre_live"))     # PC: script ke folder me
 os.makedirs(HERE, exist_ok=True)
 STATE_FILE = os.path.join(HERE, "mongre_level_state.json")
+BAL_FILE = os.path.join(HERE, "mongre_balance.json")      # 50k se shuru — din-ba-din chalta khata
 LOG_FILE = os.path.join(HERE, "mongre_level_log.txt")
 ON_GITHUB = os.getenv("GITHUB_ACTIONS") == "true"
 JOB_BUDGET_S = int(os.getenv("JOB_BUDGET_S", str(5 * 3600 + 40 * 60 if ON_GITHUB else 23 * 3600)))
@@ -116,6 +117,7 @@ class Bot:
             os.environ["HTTP_PROXY"] = self.proxy
             os.environ["NO_PROXY"] = "api.telegram.org,margincalculator.angelbroking.com"
         self.cap_limit = float(os.getenv("MONGRE_LEVEL_CAP", "50000"))
+        self.bal = {"start": self.cap_limit, "balance": self.cap_limit, "days": []}
         self.tg_tok, self.tg_chat = os.getenv("TELEGRAM_BOT_TOKEN"), os.getenv("TELEGRAM_CHAT_ID")
         self.sc = None
         self.day = now().strftime("%Y-%m-%d")
@@ -244,9 +246,21 @@ class Bot:
         return sum(p["cost"] for p in self.st["positions"])
 
     def usable(self):
-        cap = self.st["cap"]
-        cash_now = cap + min(0.0, self.st["realized"]) - self.locked()   # ghata hua paisa hi; munafe ka extra nahi
-        return max(0.0, min(cash_now, cap - self.locked()))
+        """Khata: shuru ka fund + aaj ka realised NET (ghata ghatega, munafa judega) - khule trade me laga paisa."""
+        return max(0.0, self.st["cap"] + self.st["realized"] - self.locked())
+
+    def fund_line(self):
+        cap, rz, lk = self.st["cap"], self.st["realized"], self.locked()
+        base = self.bal.get("start", self.cap_limit)
+        tot = cap + rz
+        return (f"Fund: shuru Rs {base:,.2f} | ab tak kul {tot - base:+,.2f} = Rs {tot:,.2f}"
+                f" | trade me laga Rs {lk:,.2f} | available Rs {max(0.0, tot - lk):,.2f}")
+
+    def load_bal(self):
+        try:
+            return json.load(open(BAL_FILE))
+        except Exception:
+            return {"start": self.cap_limit, "balance": self.cap_limit, "days": []}
 
     # ───────── orders ─────────
     def place(self, o, side, qty, price, sl_trigger=None):
@@ -364,7 +378,7 @@ class Bot:
         self.tg(f"🟢 [{self.mode}] ENTRY {o['m']} {int(o['k'])} {o['cp']} | level {trig}->{tgt} | {lots} lot ({qty}) @ {fill:.2f}\n"
                 f"Fund laga: premium Rs {val:,.2f} + buy charge Rs {bc['total']:,.2f} = Rs {val + bc['total']:,.2f}\n"
                 f"Charge: {chg_line(bc, 'BUY')}\n"
-                f"SL {sl:.2f} ({SL_PCT * 100:.0f}%) | target {tgt} ke baad 1pt trail | fund bacha Rs {self.usable():,.2f}")
+                f"SL {sl:.2f} ({SL_PCT * 100:.0f}%) | target {tgt} ke baad 1pt trail\n{self.fund_line()}")
 
     # ───────── position manage (har second) ─────────
     def manage(self):
@@ -432,7 +446,7 @@ class Bot:
                 f"{p['trig']}->{p['tgt']} | {p['fill']:.2f} -> {px:.2f} x {p['qty']}\n"
                 f"Gross Rs {gross:+,.2f} | charges Rs {chg:,.2f} (buy {buy_c:,.2f} + sell {sc['total']:,.2f}, STT {sc['stt']:.2f}) | NET Rs {net:+,.2f}\n"
                 f"AAJ ({len(c)} trade band): gross Rs {self.st['gross']:+,.2f} | charges Rs {self.st['charges']:,.2f} | "
-                f"realised NET Rs {self.st['realized']:+,.2f} | fund bacha Rs {self.usable():,.2f}")
+                f"realised NET Rs {self.st['realized']:+,.2f}\n{self.fund_line()}")
 
     def square_off(self):
         lt = self.ltps([p["o"] for p in self.st["positions"]]) if self.st["positions"] else {}
@@ -545,8 +559,9 @@ class Bot:
         self.login()
         if getattr(self, "no_proxy_note", False):
             self.tg("⚠ LIVE maanga gaya tha, lekin ANGEL_PROXY (fixed IP) secret nahi hai — GitHub se asli order reject honge, isliye PAPER chal raha hai.")
+        self.bal = self.load_bal()
         if self.st["cap"] is None:
-            self.st["cap"] = self.cap_limit          # LIVE me bhi 50k ke hisaab se order; Angel me paisa kam ho to Angel reject karega
+            self.st["cap"] = round(self.bal["balance"], 2)   # kal ka bacha khata = aaj ka shuru fund
             self.save()
         self.normalize_state()
         self.migrate_sl()
@@ -555,7 +570,7 @@ class Bot:
         self.st["started"] = True; self.save()
         if not self.st.get("start_msg"):
             self.st["start_msg"] = True; self.save()
-            self.tg(f"▶ MONGRE LEVEL [{self.mode}] shuru | aaj ka fund Rs {self.st['cap']:,.2f} (max {self.cap_limit:,.0f}"
+            self.tg(f"▶ MONGRE LEVEL [{self.mode}] shuru | aaj ka fund Rs {self.st['cap']:,.2f} (shuru {self.bal['start']:,.0f}, ab tak {self.st['cap'] - self.bal['start']:+,.2f}"
                 f"{', Angel free cash ' + format(self.broker_cash() or 0, ',.2f') if self.mode == 'LIVE' else ''})\n"
                 f"Niyam: har level pehle 2 lot, fund kam to 1 lot | SL {SL_PCT * 100:.0f}% | target ke baad 1pt trail | 15:20 sab band")
         last5 = None
@@ -570,7 +585,14 @@ class Bot:
                 self.tg(f"🏁 [{self.mode}] DIN KHATAM | trade {len(c)} | jeet {sum(1 for x in c if x['net'] > 0)} | "
                         f"haar {sum(1 for x in c if x['net'] <= 0)}\n"
                         f"Gross Rs {self.st.get('gross', 0):+,.2f} | charges Rs {self.st.get('charges', 0):,.2f} | "
-                        f"realised NET Rs {self.st['realized']:+,.2f}")
+                        f"realised NET Rs {self.st['realized']:+,.2f}\n"
+                        f"Khata: aaj shuru Rs {self.st['cap']:,.2f} {self.st['realized']:+,.2f} = kal ka fund Rs {self.st['cap'] + self.st['realized']:,.2f}"
+                        f" (50k se kul {self.st['cap'] + self.st['realized'] - self.bal['start']:+,.2f}, {len(self.bal['days']) + 1} din)")
+                if not any(d.get("day") == self.day for d in self.bal["days"]):
+                    self.bal["days"].append({"day": self.day, "open": self.st["cap"], "net": round(self.st["realized"], 2),
+                                             "close": round(self.st["cap"] + self.st["realized"], 2)})
+                    self.bal["balance"] = round(self.st["cap"] + self.st["realized"], 2)
+                    json.dump(self.bal, open(BAL_FILE, "w"), indent=1)
                 self.st["done"] = True; self.save()
                 break
             slot = (n.hour * 60 + n.minute) // 5
