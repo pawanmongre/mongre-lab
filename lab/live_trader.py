@@ -145,7 +145,7 @@ class Bot:
             ss = requests.Session(); ss.trust_env = False
             with open(path, "rb") as f:
                 r = ss.post(f"https://api.telegram.org/bot{self.tg_tok}/sendPhoto",
-                            data={"chat_id": self.tg_chat, "caption": caption[:1000]}, files={"photo": f}, timeout=60)
+                            data={"chat_id": self.tg_chat, "caption": caption[:1000], "parse_mode": "HTML"}, files={"photo": f}, timeout=60)
             return r.ok
         except Exception as e:
             log(f"telegram photo error {type(e).__name__}"); return False
@@ -454,9 +454,20 @@ class Bot:
                                   "why": why, "t": now().strftime("%H:%M:%S"), "e_t": p.get("entry_t", "")})
         self.save()
         c = self.st["closed"]
-        head = (f"{'✅' if net > 0 else '🔻'} [{self.mode}] EXIT ({why}) {o['m']} {int(o['k'])} {o['cp']} "
-                f"{p['trig']}->{p['tgt']} | {p['fill']:.2f} -> {px:.2f} x {p['qty']} | NET Rs {net:+,.2f}\n"
-                f"Aaj {len(c)} band: realised NET Rs {self.st['realized']:+,.2f} | available Rs {self.usable():,.2f}")
+        fund_now = self.st["cap"] + self.st["realized"]
+        lk = self.locked(); base = self.bal.get("start", self.cap_limit)
+        ok = net > 0
+        head = (f"{'✅' if ok else '🔻'} <b>{o['m']} {int(o['k'])} {o['cp']}</b> · {p['trig']}→{p['tgt']} · {why}\n"
+                f"<pre>"
+                f"Gross      {'+' if gross >= 0 else '-'} ₹{abs(gross):,.2f}\n"
+                f"Charges    - ₹{chg:,.2f}  (buy {buy_c:,.2f} + sell {sc['total']:,.2f})\n"
+                f"NET        {'+' if net >= 0 else '-'} ₹{abs(net):,.2f}\n"
+                f"━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"Aaj        {len(c)} trade · NET {'+' if self.st['realized'] >= 0 else '-'} ₹{abs(self.st['realized']):,.2f}\n"
+                f"Fund       ₹{fund_now:,.2f}  ({'+' if fund_now >= base else '-'}{abs(fund_now - base):,.2f} on ₹{base:,.0f})\n"
+                f"Trade me   ₹{lk:,.2f}\n"
+                f"Available  ₹{max(0.0, fund_now - lk):,.2f}"
+                f"</pre>")
         sent = False
         try:
             from trade_card import trade_card
@@ -482,7 +493,8 @@ class Bot:
         except Exception:
             log(traceback.format_exc())
         if not sent:
-            self.tg(head + f"\nGross Rs {gross:+,.2f} | charges Rs {chg:,.2f} (buy {buy_c:,.2f} + sell {sc['total']:,.2f}, STT {sc['stt']:.2f})"
+            import re as _re
+            self.tg(_re.sub(r"<[^>]+>", "", head) + f"\nGross Rs {gross:+,.2f} | charges Rs {chg:,.2f} (buy {buy_c:,.2f} + sell {sc['total']:,.2f}, STT {sc['stt']:.2f})"
                     f"\nAAJ: gross Rs {self.st['gross']:+,.2f} | charges Rs {self.st['charges']:,.2f}\n{self.fund_line()}")
 
     def square_off(self):
