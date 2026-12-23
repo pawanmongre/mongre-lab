@@ -134,7 +134,7 @@ class Bot:
             ss.post(f"https://api.telegram.org/bot{self.tg_tok}/sendMessage",
                     data={"chat_id": self.tg_chat, "text": text[:4000]}, timeout=15)
         except Exception as e:
-            log(f"telegram error {e}")
+            log(f"telegram error {type(e).__name__}")
 
     def load_state(self):
         if os.path.exists(STATE_FILE):
@@ -149,6 +149,12 @@ class Bot:
     def login(self):
         import pyotp
         from SmartApi import SmartConnect
+        try:                                   # Angel library error me password/key print karti hai — band
+            import logging, logzero
+            logzero.loglevel(logging.CRITICAL)
+            logging.getLogger().setLevel(logging.CRITICAL)
+        except Exception:
+            pass
         sc = SmartConnect(api_key=os.getenv("ANGEL_API_KEY"))
         r = sc.generateSession(os.getenv("ANGEL_CLIENT_CODE"), os.getenv("ANGEL_PASSWORD"),
                                pyotp.TOTP(os.getenv("ANGEL_TOTP_SECRET")).now())
