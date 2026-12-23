@@ -138,6 +138,18 @@ class Bot:
         except Exception as e:
             log(f"telegram error {type(e).__name__}")
 
+    def tg_photo(self, path, caption=""):
+        if not self.tg_tok or not self.tg_chat:
+            log(f"PHOTO {path} | {caption[:200]}"); return True
+        try:
+            ss = requests.Session(); ss.trust_env = False
+            with open(path, "rb") as f:
+                r = ss.post(f"https://api.telegram.org/bot{self.tg_tok}/sendPhoto",
+                            data={"chat_id": self.tg_chat, "caption": caption[:1000]}, files={"photo": f}, timeout=60)
+            return r.ok
+        except Exception as e:
+            log(f"telegram photo error {type(e).__name__}"); return False
+
     def load_state(self):
         if os.path.exists(STATE_FILE):
             s = json.load(open(STATE_FILE, encoding="utf-8"))
@@ -308,7 +320,7 @@ class Bot:
             self.call("cancelOrder", oid, variety)
 
     # ───────── entry ─────────
-    def try_entry(self, o, trig, tgt, close_px, ltp):
+    def try_entry(self, o, trig, tgt, close_px, ltp, conf=None):
         fl = self.ltps([o]).get(o["t"])                 # order se theek pehle taaza LTP
         ltp = fl if fl else ltp
         if ltp is not None and (ltp >= tgt or ltp > close_px + MAX_CHASE):
@@ -371,7 +383,7 @@ class Bot:
         sl = tick(fill * (1 - SL_PCT))
         sl_oid = self.place(o, "SELL", qty, tick(sl - SL_LIMIT_GAP), sl_trigger=sl)
         pos = {"o": o, "trig": trig, "tgt": tgt, "qty": qty, "lots": lots, "fill": fill, "val": round(val, 2),
-               "buy_chg": bc["total"], "cost": round(val + bc["total"], 2), "sl": sl,
+               "buy_chg": bc["total"], "buy_bd": bc, "cost": round(val + bc["total"], 2), "sl": sl, "sl0": sl, **(conf or {}),
                "sl_oid": sl_oid, "peak": fill, "hit": False, "entry_t": now().strftime("%H:%M:%S")}
         self.st["positions"].append(pos)
         self.save()
@@ -442,11 +454,36 @@ class Bot:
                                   "why": why, "t": now().strftime("%H:%M:%S"), "e_t": p.get("entry_t", "")})
         self.save()
         c = self.st["closed"]
-        self.tg(f"{'✅' if net > 0 else '🔻'} [{self.mode}] EXIT ({why}) {o['m']} {int(o['k'])} {o['cp']} "
-                f"{p['trig']}->{p['tgt']} | {p['fill']:.2f} -> {px:.2f} x {p['qty']}\n"
-                f"Gross Rs {gross:+,.2f} | charges Rs {chg:,.2f} (buy {buy_c:,.2f} + sell {sc['total']:,.2f}, STT {sc['stt']:.2f}) | NET Rs {net:+,.2f}\n"
-                f"AAJ ({len(c)} trade band): gross Rs {self.st['gross']:+,.2f} | charges Rs {self.st['charges']:,.2f} | "
-                f"realised NET Rs {self.st['realized']:+,.2f}\n{self.fund_line()}")
+        head = (f"{'✅' if net > 0 else '🔻'} [{self.mode}] EXIT ({why}) {o['m']} {int(o['k'])} {o['cp']} "
+                f"{p['trig']}->{p['tgt']} | {p['fill']:.2f} -> {px:.2f} x {p['qty']} | NET Rs {net:+,.2f}\n"
+                f"Aaj {len(c)} band: realised NET Rs {self.st['realized']:+,.2f} | available Rs {self.usable():,.2f}")
+        sent = False
+        try:
+            from trade_card import trade_card
+            bb = p.get("buy_bd") or charges(o["seg"], "BUY", p["fill"] * p["qty"])
+            base = self.bal.get("start", self.cap_limit)
+            fund_now = self.st["cap"] + self.st["realized"]
+            d = dict(mode=self.mode, date=self.day, index=o["m"], strike=int(o["k"]), cp=o["cp"], symbol=o["s"],
+                     trig=p["trig"], tgt=p["tgt"], conf_t=p.get("conf_t"), conf_close=p.get("conf_close"),
+                     prev_close=p.get("prev_close"), sig_ltp=p.get("sig_ltp"),
+                     entry_t=p.get("entry_t", ""), entry=p["fill"], lots=p.get("lots", p["qty"] // o["lot"]), lot=o["lot"],
+                     qty=p["qty"], entry_val=p["fill"] * p["qty"], buy_chg=bb, sl=p.get("sl0", p.get("sl")), peak=p.get("peak"),
+                     exit_t=now().strftime("%H:%M:%S"), exit=px, why=why, exit_val=px * p["qty"], sell_chg=sc,
+                     gross=gross, chg=chg, net=net, start=base, day_trades=len(c), day_gross=self.st["gross"],
+                     day_chg=self.st["charges"], total_pnl=fund_now - base, fund_now=fund_now,
+                     locked=self.locked(), available=self.usable())
+            img = os.path.join(HERE, f"card_{int(time.time() * 1000)}.jpg")
+            trade_card(img, d)
+            sent = self.tg_photo(img, head)
+            try:
+                os.remove(img)
+            except Exception:
+                pass
+        except Exception:
+            log(traceback.format_exc())
+        if not sent:
+            self.tg(head + f"\nGross Rs {gross:+,.2f} | charges Rs {chg:,.2f} (buy {buy_c:,.2f} + sell {sc['total']:,.2f}, STT {sc['stt']:.2f})"
+                    f"\nAAJ: gross Rs {self.st['gross']:+,.2f} | charges Rs {self.st['charges']:,.2f}\n{self.fund_line()}")
 
     def square_off(self):
         lt = self.ltps([p["o"] for p in self.st["positions"]]) if self.st["positions"] else {}
@@ -492,7 +529,9 @@ class Bot:
                     if any(p["o"]["t"] == o["t"] and p["trig"] == trig for p in self.st["positions"]):
                         continue
                     log(f"SIGNAL {o['s']} {trig}->{tgt} close {k['c']:.2f} @ {k['t']:%H:%M}")
-                    self.try_entry(o, trig, tgt, k["c"], lt.get(o["t"]))
+                    conf = {"conf_t": f"{k['t']:%H:%M}-{k['t'] + timedelta(minutes=5):%H:%M}", "conf_close": k["c"],
+                            "prev_close": prev, "sig_ltp": lt.get(o["t"])}
+                    self.try_entry(o, trig, tgt, k["c"], lt.get(o["t"]), conf)
         self.save()
 
     # ───────── main ─────────
