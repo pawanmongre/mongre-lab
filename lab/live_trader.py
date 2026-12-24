@@ -263,16 +263,20 @@ class Bot:
 
     def fund_line(self):
         cap, rz, lk = self.st["cap"], self.st["realized"], self.locked()
-        base = self.bal.get("start", self.cap_limit)
         tot = cap + rz
-        return (f"Fund: shuru Rs {base:,.2f} | ab tak kul {tot - base:+,.2f} = Rs {tot:,.2f}"
-                f" | trade me laga Rs {lk:,.2f} | available Rs {max(0.0, tot - lk):,.2f}")
+        pa = self.bal.get("pnl_account", 0.0)
+        return (f"Trading fund: Rs {cap:,.2f} {rz:+,.2f} = Rs {tot:,.2f} | trade me laga Rs {lk:,.2f} | available Rs {max(0.0, tot - lk):,.2f}\n"
+                f"Profit account: Rs {pa:+,.2f} (kal tak) {rz:+,.2f} (aaj) = Rs {pa + rz:+,.2f}")
 
     def load_bal(self):
         try:
-            return json.load(open(BAL_FILE))
+            b = json.load(open(BAL_FILE))
         except Exception:
-            return {"start": self.cap_limit, "balance": self.cap_limit, "days": []}
+            b = {"start": self.cap_limit, "days": []}
+        if "pnl_account" not in b:                      # purana carry-forward khata -> profit account me badlo
+            b["pnl_account"] = round(b.get("balance", b.get("start", self.cap_limit)) - b.get("start", self.cap_limit), 2)
+        b["start"] = self.cap_limit
+        return b
 
     # ───────── orders ─────────
     def place(self, o, side, qty, price, sl_trigger=None):
@@ -456,6 +460,7 @@ class Bot:
         c = self.st["closed"]
         fund_now = self.st["cap"] + self.st["realized"]
         lk = self.locked(); base = self.bal.get("start", self.cap_limit)
+        pa_tot = self.bal.get("pnl_account", 0.0) + self.st["realized"]
         ok = net > 0
         head = (f"{'✅' if ok else '🔻'} <b>{o['m']} {int(o['k'])} {o['cp']}</b> · {p['trig']}→{p['tgt']} · {why}\n"
                 f"<pre>"
@@ -464,9 +469,11 @@ class Bot:
                 f"NET        {'+' if net >= 0 else '-'} ₹{abs(net):,.2f}\n"
                 f"━━━━━━━━━━━━━━━━━━━━━━\n"
                 f"Aaj        {len(c)} trade · NET {'+' if self.st['realized'] >= 0 else '-'} ₹{abs(self.st['realized']):,.2f}\n"
-                f"Fund       ₹{fund_now:,.2f}  ({'+' if fund_now >= base else '-'}{abs(fund_now - base):,.2f} on ₹{base:,.0f})\n"
+                f"Fund       ₹{self.st['cap']:,.0f} {'+' if self.st['realized'] >= 0 else '-'} {abs(self.st['realized']):,.2f} = ₹{fund_now:,.2f}\n"
                 f"Open trade {len(self.st['positions'])} · laga ₹{lk:,.2f}\n"
-                f"Available  ₹{max(0.0, fund_now - lk):,.2f}"
+                f"Available  ₹{max(0.0, fund_now - lk):,.2f}\n"
+                f"━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"Profit A/c {'+' if pa_tot >= 0 else '-'} ₹{abs(pa_tot):,.2f}  (kal tak {self.bal.get('pnl_account', 0):+,.2f})"
                 f"</pre>")
         if self.st["positions"]:
             head += "\n<b>Khule trade:</b>\n" + "\n".join(
@@ -615,9 +622,13 @@ class Bot:
         if getattr(self, "no_proxy_note", False):
             self.tg("⚠ LIVE maanga gaya tha, lekin ANGEL_PROXY (fixed IP) secret nahi hai — GitHub se asli order reject honge, isliye PAPER chal raha hai.")
         self.bal = self.load_bal()
-        if self.st["cap"] is None:
-            self.st["cap"] = round(self.bal["balance"], 2)   # kal ka bacha khata = aaj ka shuru fund
+        if self.st["cap"] is None or abs(self.st["cap"] - self.cap_limit) > 0.005:
+            old = self.st["cap"]
+            self.st["cap"] = self.cap_limit                    # roz subah fix 50k; munafa/ghata profit account me
             self.save()
+            if old is not None:
+                self.tg(f"🔧 [{self.mode}] Trading fund ab roz Rs {self.cap_limit:,.0f} se shuru hoga (aaj ka shuru Rs {old:,.2f} tha → Rs {self.cap_limit:,.2f}).\n"
+                        f"Kal tak ka kamaya Rs {self.bal['pnl_account']:+,.2f} ab alag PROFIT ACCOUNT me hai.")
         self.normalize_state()
         self.migrate_sl()
         if self.st.get("started") and self.st["positions"]:
@@ -625,7 +636,7 @@ class Bot:
         self.st["started"] = True; self.save()
         if not self.st.get("start_msg"):
             self.st["start_msg"] = True; self.save()
-            self.tg(f"▶ MONGRE LEVEL [{self.mode}] shuru | aaj ka fund Rs {self.st['cap']:,.2f} (shuru {self.bal['start']:,.0f}, ab tak {self.st['cap'] - self.bal['start']:+,.2f}"
+            self.tg(f"▶ MONGRE LEVEL [{self.mode}] shuru | aaj ka trading fund Rs {self.st['cap']:,.2f} | Profit account Rs {self.bal['pnl_account']:+,.2f} ({len(self.bal['days'])} din"
                 f"{', Angel free cash ' + format(self.broker_cash() or 0, ',.2f') if self.mode == 'LIVE' else ''})\n"
                 f"Niyam: har level pehle 2 lot, fund kam to 1 lot | SL {SL_PCT * 100:.0f}% | target ke baad 1pt trail | 15:20 sab band")
         last5 = None
@@ -641,12 +652,14 @@ class Bot:
                         f"haar {sum(1 for x in c if x['net'] <= 0)}\n"
                         f"Gross Rs {self.st.get('gross', 0):+,.2f} | charges Rs {self.st.get('charges', 0):,.2f} | "
                         f"realised NET Rs {self.st['realized']:+,.2f}\n"
-                        f"Khata: aaj shuru Rs {self.st['cap']:,.2f} {self.st['realized']:+,.2f} = kal ka fund Rs {self.st['cap'] + self.st['realized']:,.2f}"
-                        f" (50k se kul {self.st['cap'] + self.st['realized'] - self.bal['start']:+,.2f}, {len(self.bal['days']) + 1} din)")
+                        f"Profit account: Rs {self.bal['pnl_account']:+,.2f} (kal tak) {self.st['realized']:+,.2f} (aaj) = "
+                        f"Rs {self.bal['pnl_account'] + self.st['realized']:+,.2f} ({len(self.bal['days']) + 1} din)\n"
+                        f"Kal subah trading fund phir Rs {self.cap_limit:,.2f} se shuru hoga")
                 if not any(d.get("day") == self.day for d in self.bal["days"]):
-                    self.bal["days"].append({"day": self.day, "open": self.st["cap"], "net": round(self.st["realized"], 2),
-                                             "close": round(self.st["cap"] + self.st["realized"], 2)})
-                    self.bal["balance"] = round(self.st["cap"] + self.st["realized"], 2)
+                    self.bal["pnl_account"] = round(self.bal["pnl_account"] + self.st["realized"], 2)
+                    self.bal["days"].append({"day": self.day, "net": round(self.st["realized"], 2),
+                                             "gross": round(self.st.get("gross", 0), 2), "charges": round(self.st.get("charges", 0), 2),
+                                             "trades": len(c), "pnl_account": self.bal["pnl_account"]})
                     json.dump(self.bal, open(BAL_FILE, "w"), indent=1)
                 self.st["done"] = True; self.save()
                 break
