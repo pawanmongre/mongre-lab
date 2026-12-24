@@ -33,4 +33,19 @@ jobs:
               for ln in open(L, errors="ignore"):
                   if re.search(r"DIN KHATAM|realised NET|Profit account|START|shuru", ln) and "bot" not in ln.lower():
                       print("LOG", ln.rstrip()[:300])
+          import collections
+          if os.path.exists(L):
+              C = collections.defaultdict(collections.Counter); H = collections.defaultdict(collections.Counter)
+              pats = {"signal": r" SIGNAL ", "entry": r"ENTRY ", "skip_der": r"CHHODA \(der", "skip_toota": r"CHHODA \(level toota",
+                      "skip_fund": r"CHHODA \(fund", "rate_limit": r"access rate", "start": r"\[PAPER\] shuru", "error": r" error "}
+              for ln in open(L, errors="ignore"):
+                  d = ln[:10]
+                  if d not in ("2026-12-23", "2026-12-24"): continue
+                  for k, rg in pats.items():
+                      if re.search(rg, ln):
+                          C[d][k] += 1
+                          if k in ("signal", "entry", "rate_limit"): H[d][(k, ln[11:13])] += 1
+              for d in sorted(C):
+                  print("CNT", d, dict(C[d]))
+                  for (k, h), v in sorted(H[d].items(), key=lambda x: (x[0][0], x[0][1])): print("HR", d, k, h, v)
           PY
