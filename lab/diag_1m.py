@@ -14,8 +14,13 @@ for sym, a, b in CHECK:
         print("NOT FOUND", sym); continue
     print(f"\n=== {sym} token {o['t']} seg {o['x']} ===")
     for iv in ("ONE_MINUTE", "FIVE_MINUTE"):
-        r = sc.getCandleData({"exchange": o["x"], "symboltoken": o["t"], "interval": iv,
-                              "fromdate": f"{day} {a}", "todate": f"{day} {b}"})
+        r = None
+        for k in range(6):
+            try:
+                r = sc.getCandleData({"exchange": o["x"], "symboltoken": o["t"], "interval": iv,
+                                      "fromdate": f"{day} {a}", "todate": f"{day} {b}"}); break
+            except Exception as e:
+                print("retry", k, str(e)[:60]); time.sleep(3 + 2 * k)
         for x in (r or {}).get("data") or []:
             print(iv[:4], str(x[0])[11:16], "O", x[1], "H", x[2], "L", x[3], "C", x[4])
         time.sleep(1.2)
