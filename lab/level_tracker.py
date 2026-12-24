@@ -34,7 +34,10 @@ def share_candles(token, rows):
     try:
         os.makedirs(CCACHE, exist_ok=True)
         f = os.path.join(CCACHE, f"{token}.json"); tmp = f + ".tmp"
-        json.dump({"at": time.time(), "c": rows[-4:]}, open(tmp, "w")); os.replace(tmp, f)
+        n = now()   # sirf POORI band ho chuki candles share karo (adhuri candle se galat signal aata tha)
+        done = [r for r in rows if datetime.strptime(r["t"], "%Y-%m-%d %H:%M").replace(tzinfo=n.tzinfo)
+                + timedelta(minutes=5) <= n - timedelta(seconds=2)]
+        json.dump({"at": time.time(), "c": done[-4:]}, open(tmp, "w")); os.replace(tmp, f)
     except Exception:
         pass
 SIGNALS = os.path.join(LVL, "level_signals.csv")

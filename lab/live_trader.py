@@ -253,7 +253,8 @@ class Bot:
                 try:
                     d = json.load(open(f))
                     rows = d.get("c") or []
-                    if rows and time.time() - d.get("at", 0) < 400:
+                    # cache candle band hone KE BAAD likhi gayi ho — warna adhuri candle (galat close) mil sakti hai
+                    if rows and time.time() - d.get("at", 0) < 400 and d.get("at", 0) >= (want + timedelta(minutes=5)).timestamp() + 1:
                         last = datetime.strptime(rows[-1]["t"], "%Y-%m-%d %H:%M").replace(tzinfo=IST)
                         if last >= want:
                             out = []
