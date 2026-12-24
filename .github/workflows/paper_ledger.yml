@@ -34,22 +34,26 @@ jobs:
                   if re.search(r"DIN KHATAM|realised NET|Profit account|START|shuru", ln) and "bot" not in ln.lower():
                       print("LOG", ln.rstrip()[:300])
           import collections
-          T = []; openE = collections.defaultdict(list); samp = {}
+          R = []
           for ln in open(L, errors="ignore"):
-              d = ln[:10]
-              if "TG:" not in ln: continue
-              m = re.search(r"(NIFTY|SENSEX) (\d+) (CE|PE)", ln); lv = re.search(r"(\d+)->(\d+)", ln)
+              if re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d ", ln): R.append(ln.rstrip("\n"))
+              elif R: R[-1] += " " + ln.strip()
+          T = []; openE = collections.defaultdict(list); bad = collections.Counter()
+          for r in R:
+              d = r[:10]
+              m = re.search(r"(NIFTY|SENSEX) (\d+) (CE|PE)", r); lv = re.search(r"(\d+) ?-> ?(\d+)", r)
               if not m or not lv: continue
-              key = (d, m.group(0), lv.group(0))
-              if re.search(r"\] ENTRY ", ln):
-                  openE[key].append(ln[11:16]); samp.setdefault(("E", d), ln[:200])
-              elif re.search(r"\] EXIT ", ln):
-                  nm = re.search(r"NET Rs ([+-]?[\d,]+\.\d+)", ln)
-                  if not nm: samp.setdefault(("X?", d), ln[:250]); continue
-                  et = openE[key].pop(0) if openE[key] else None
-                  T.append((d, et, ln[11:16], m.group(1), lv.group(0), float(nm.group(1).replace(",", ""))))
-          for k, v in samp.items(): print("SAMP", k, v)
+              key = (d, m.group(0), lv.group(1))
+              if re.search(r"\] ENTRY ", r) and "TG:" in r:
+                  openE[key].append(r[11:19])
+              elif ("TG:" in r and re.search(r"\] EXIT ", r)) or (r[20:26] == "PHOTO " and "EXIT" in r.upper()):
+                  nm = re.search(r"NET\W{0,12}Rs\.?\s*([+\-−]?\s?[\d,]+\.\d+)", r, re.I)
+                  if not nm: bad[d] += 1; print("BAD", r[:300]); continue
+                  v = float(nm.group(1).replace(",", "").replace("−", "-").replace(" ", ""))
+                  et = openE[key].pop(0) if openE[key] else "NA"
+                  T.append((d, et, r[11:19], m.group(1), lv.group(1), v))
           for t in T: print("TT", *t)
+          print("BADCNT", dict(bad))
           if os.path.exists(L):
               C = collections.defaultdict(collections.Counter); H = collections.defaultdict(collections.Counter)
               pats = {"signal": r" SIGNAL ", "entry": r"ENTRY ", "skip_der": r"CHHODA \(der", "skip_toota": r"CHHODA \(level toota",
