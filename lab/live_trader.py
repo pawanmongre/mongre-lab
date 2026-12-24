@@ -184,8 +184,9 @@ class Bot:
                 return getattr(self.sc, fn)(*a, **k)
             except Exception as e:
                 log(f"{fn} error {str(e)[:200]} (retry {i + 1})")
-                time.sleep(1.5 * (i + 1))
-                if i == 1:
+                rate = "access rate" in str(e).lower()
+                time.sleep((2.5 if rate else 1.5) * (i + 1))
+                if i == 1 and not rate:                  # rate-limit par login mat karo — usse rok aur badhta hai
                     try:
                         self.login()
                     except Exception:

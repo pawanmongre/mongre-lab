@@ -127,9 +127,10 @@ def candles_today(token, seg, day_start, upto):
             if r and "Invalid Token" in str(r):
                 fetch_angel._SESSION["sc"] = None
         except Exception as e:
-            print("candle err:", e)
-            fetch_angel._SESSION["sc"] = None
-        time.sleep(2 * (a + 1))
+            print("candle err:", str(e)[:120])
+            if "access rate" not in str(e).lower():     # rate-limit par dobara login nahi
+                fetch_angel._SESSION["sc"] = None
+        time.sleep(2.5 * (a + 1))
     return []
 
 
