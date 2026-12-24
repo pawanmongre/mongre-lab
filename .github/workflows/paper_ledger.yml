@@ -51,7 +51,7 @@ jobs:
                   if not nm: bad[d] += 1; print("BAD", r[:300]); continue
                   v = float(nm.group(1).replace(",", "").replace("−", "-").replace(" ", ""))
                   et = openE[key].pop(0) if openE[key] else "NA"
-                  T.append((d, et, r[11:19], m.group(1), lv.group(1), v))
+                  T.append((d, et, r[11:19], m.group(0).replace(" ", "_"), lv.group(1), v))
           for t in T: print("TT", *t)
           print("BADCNT", dict(bad))
           if os.path.exists(L):
