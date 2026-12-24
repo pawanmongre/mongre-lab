@@ -18,4 +18,5 @@ jobs:
           ANGEL_CLIENT_CODE:  ${{ secrets.ANGEL_CLIENT_CODE }}
           ANGEL_PASSWORD:     ${{ secrets.ANGEL_PASSWORD }}
           ANGEL_TOTP_SECRET:  ${{ secrets.ANGEL_TOTP_SECRET }}
+          BT_LIVEU: "1"
         run: python lab/${{ inputs.script || 'rule_sim.py' }}

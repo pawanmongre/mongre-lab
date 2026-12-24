@@ -23,6 +23,7 @@ LEVELS = [(85, 95), (95, 103), (110, 120), (130, 145), (145, 165)]
 LOT = {"NIFTY": 65, "SENSEX": 20}
 SEG = {"NIFTY": "NFO", "SENSEX": "BFO"}
 CAP, SLP, BUF = 50000.0, 0.18, 0.5
+LIVEU = os.getenv("BT_LIVEU") == "1"   # live jaisa: sirf nearest expiry, ATM +-10
 TXN = {"NFO": 0.000355299, "BFO": 0.000325}; IPFT = {"NFO": 1e-9, "BFO": 0.0}
 
 
@@ -46,11 +47,12 @@ def collect():
             spot = L.candles_today(tk, ex_, n - timedelta(days=5), n)[-1]["c"]
         opts = [o for o in c["options"] if o["n"] == m]
         exps = sorted({datetime.strptime(o["e"], "%d%b%Y").date() for o in opts
-                       if datetime.strptime(o["e"], "%d%b%Y").date() >= n.date()})[:2]
+                       if datetime.strptime(o["e"], "%d%b%Y").date() >= n.date()})[:1 if LIVEU else 2]
         for e in exps:
             ch = [o for o in opts if datetime.strptime(o["e"], "%d%b%Y").date() == e]
             ks = sorted({o["k"] for o in ch}); atm = min(ks, key=lambda k: abs(k - spot)); i = ks.index(atm)
-            keep = set(ks[max(0, i - 15): i + 16])
+            W_ = 10 if LIVEU else 15
+            keep = set(ks[max(0, i - W_): i + W_ + 1])
             for o in [x for x in ch if x["k"] in keep]:
                 cs = L.candles_today(o["t"], o["x"], n - timedelta(days=60), n)
                 time.sleep(1.0)
@@ -147,6 +149,10 @@ def evaluate(data, V):
                     openp.append(dict(tout=r.tout, net=net, cost=cost))
                     rows.append(dict(d=d, m=r.m, net=net, chg=bc + chg(r.seg, "S", r.px * qq))); break
         byd[d] = sum(x["net"] for x in rows if x["d"] == d)
+    if V.get("_days"):
+        for d in days:
+            dd = [r for r in rows if r["d"] == d]
+            print(f"DAY|{V['_days']}|{d}|trades {len(dd)}|NET {byd[d]:.2f}", flush=True)
     x = pd.DataFrame(rows); s = pd.Series(byd); eq = s.cumsum()
     cut = int(len(days) * 0.6)
     w, l = x[x.net > 0], x[x.net <= 0]
@@ -161,8 +167,8 @@ def main():
     data = collect()
     days = sorted({x[2] for x in data})
     print(f"DATA contract-days {len(data)} | DAYS {len(days)} {days[0]} -> {days[-1]} | fetch {time.time()-t0:.0f}s", flush=True)
-    VARS = {"BASE (abhi wala)": {}}
-    for x in (2, 3, 4, 5): VARS[f"ROOM >= {x} pt"] = {"room": x}
+    VARS = {"BASE (abhi wala)": {"_days": "BASE"}}
+    for x in (2, 3, 4, 5): VARS[f"ROOM >= {x} pt"] = {"room": x, **({"_days": "ROOM4"} if x == 4 else {})}
     for p in (0.3, 0.4, 0.5): VARS[f"ROOM >= {int(p*100)}% chaudai"] = {"roomp": p}
     VARS.update({"BE_HALF": {"be": "half"}, "BE_NEXT": {"be": "next"}, "BE_5": {"be": "p5"}, "LOCK50": {"be": "lock50"},
                  "F1 trigger-neeche-close exit": {"F": 1}, "F2 F1 + 2 re-entry": {"F": 1, "reent": 2}})
@@ -172,7 +178,7 @@ def main():
     # combos: har ROOM ke saath har BE
     for rn in ("ROOM >= 3 pt", "ROOM >= 4 pt", "ROOM >= 40% chaudai"):
         for bn in ("BE_HALF", "BE_NEXT", "BE_5", "LOCK50", "F1 trigger-neeche-close exit", "F2 F1 + 2 re-entry"):
-            V = dict(VARS[rn]); V.update(VARS[bn]); nm = f"{rn} + {bn}"
+            V = dict(VARS[rn]); V.pop("_days", None); V.update(VARS[bn]); nm = f"{rn} + {bn}"
             res[nm] = evaluate(data, V); pr(nm, res[nm])
     print("DONE", f"{time.time()-t0:.0f}s")
 
