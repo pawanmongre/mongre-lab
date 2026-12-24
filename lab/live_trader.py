@@ -333,6 +333,11 @@ class Bot:
             self.tg(f"⏭ [{self.mode}] SIGNAL CHHODA (der ho gayi): {o['m']} {int(o['k'])} {o['cp']} {trig}->{tgt} | {why}")
             self.st["seen"].append(f"LATE|{o['t']}|{trig}")
             return
+        if ltp is not None and ltp < trig:
+            self.tg(f"⏭ [{self.mode}] SIGNAL CHHODA (level toota): {o['m']} {int(o['k'])} {o['cp']} {trig}->{tgt} | "
+                    f"candle close {close_px:.2f} tha, par LTP {ltp:.2f} ab trigger {trig} ke neeche")
+            self.st["seen"].append(f"BELOW|{o['t']}|{trig}")
+            return
         price = tick((ltp if ltp else close_px) + ENTRY_BUF, up=True)
         use = self.usable()
 
@@ -406,7 +411,8 @@ class Bot:
             ltp = lt.get(p["o"]["t"])
             if ltp is None:
                 continue
-            p["peak"] = max(p["peak"], ltp)
+            if ltp > p["peak"]:
+                p["peak"] = ltp; p["peak_t"] = now().strftime("%H:%M:%S")
             if not p["hit"] and ltp >= p["tgt"]:
                 p["hit"] = True
                 self.tg(f"🎯 [{self.mode}] TARGET {p['o']['m']} {int(p['o']['k'])} {p['o']['cp']} {p['trig']}->{p['tgt']} chhua — ab 1pt trail")
@@ -490,6 +496,7 @@ class Bot:
                      prev_close=p.get("prev_close"), sig_ltp=p.get("sig_ltp"),
                      entry_t=p.get("entry_t", ""), entry=p["fill"], lots=p.get("lots", p["qty"] // o["lot"]), lot=o["lot"],
                      qty=p["qty"], entry_val=p["fill"] * p["qty"], buy_chg=bb, sl=p.get("sl0", p.get("sl")), peak=p.get("peak"),
+                     peak_t=p.get("peak_t"),
                      exit_t=now().strftime("%H:%M:%S"), exit=px, why=why, exit_val=px * p["qty"], sell_chg=sc,
                      gross=gross, chg=chg, net=net, start=base, day_trades=len(c), day_gross=self.st["gross"],
                      day_chg=self.st["charges"], total_pnl=fund_now - base, fund_now=fund_now,

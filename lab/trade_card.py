@@ -23,7 +23,7 @@ def trade_card(path,d):
     if d.get("sl") is None: d["sl"]=round(d["entry"]*0.82,2)
     if d.get("conf_close") is None: d["conf_close"]=d["entry"]
     if d.get("prev_close") is None: d["prev_close"]=d["trig"]
-    W,H=1080,1330; win=d["net"]>=0
+    W,H=1080,1446; win=d["net"]>=0
     acc="#15803d" if win else "#be123c"; g1,g2=("#047857","#10b981") if win else ("#9f1239","#f43f5e")
     soft="#ecfdf5" if win else "#fff1f2"
     fig,ax=canvas(W,H,"#e9eef6")
@@ -54,6 +54,12 @@ def trade_card(path,d):
         T(ax,240,yy,t,6.6,"#0f172a"); T(ax,470,yy,f"{p:.2f}",7.4,"#0f172a","bold")
         T(ax,650,yy,f"{d['qty']}",6.6,"#0f172a"); T(ax,W-90,yy,f"₹ {p*d['qty']:,.2f}",6.8,"#0f172a","bold","right")
     T(ax,240,620,f"{d['lots']} lot × {d['lot']} qty   ·   points {d['exit']-d['entry']:+.2f}",5.5,"#64748b")
+    # entry ke baad sabse upar (max favourable move)
+    mfe=d["peak"]-d["entry"]; mfe_rs=mfe*d["qty"]; mfe_pct=mfe/d["entry"]*100 if d["entry"] else 0
+    rbox(ax,72,790,W-144,96,"#fff7ed",16,3,ec="#fed7aa",lw=1.2)
+    rbox(ax,88,812,150,52,"#d97706",26,4); T(ax,163,838,"▲ MAX HIGH",5.6,"#fff","bold","center")
+    T(ax,262,838,f"Entry ke baad sabse upar {d['peak']:.2f}"+(f"  ({d['peak_t'][:5]})" if d.get('peak_t') else ""),6.2,"#7c2d12","bold")
+    T(ax,W-90,838,f"{mfe:+.2f} pts · {'+' if mfe_rs>=0 else '-'}₹{abs(mfe_rs):,.2f} · {mfe_pct:+.2f}%",6.4,"#b45309","bold","right")
     # price ruler
     y=700; x0,x1=110,W-110
     lo=min(d["sl"],d["exit"])-2; hi=max(d["tgt"],d["peak"],d["exit"])+2
@@ -72,13 +78,13 @@ def trade_card(path,d):
     tiles=[("GROSS P&L",f"{d['gross']:+,.2f}",acc,"#f8fafc"),("CHARGES",f"− {d['chg']:,.2f}","#b45309","#fffbeb"),("RETURN",f"{ret:+.2f}%",acc,"#f8fafc")]
     tw=(W-144-2*20)/3
     for i,(l,v,c,bg) in enumerate(tiles):
-        x=72+i*(tw+20); rbox(ax,x,800,tw,130,bg,18,3,ec="#e2e8f0",lw=1.2)
-        T(ax,x+tw/2,840,l,5.2,"#64748b","bold","center"); T(ax,x+tw/2,890,v,9.5,c,"bold","center")
+        x=72+i*(tw+20); rbox(ax,x,916,tw,130,bg,18,3,ec="#e2e8f0",lw=1.2)
+        T(ax,x+tw/2,956,l,5.2,"#64748b","bold","center"); T(ax,x+tw/2,1006,v,9.5,c,"bold","center")
     # net banner
-    grad(ax,72,960,W-144,160,g1,g2,22,z=3)
-    T(ax,112,1015,"NET P&L",7.2,"#ffffffdd","bold"); T(ax,112,1065,"after all charges",5.4,"#ffffffcc")
-    T(ax,W-112,1040,("+ " if win else "− ")+f"₹ {abs(d['net']):,.2f}",17,"#fff","bold","right")
-    T(ax,W/2,1180,"Charges as per Angel One (Options): brokerage ₹20/order · STT 0.15% sell · exchange · GST 18% · stamp · SEBI",4.8,"#94a3b8",ha="center")
-    T(ax,W/2,1215,("Paper trade · real market data · virtual fund" if d["mode"] != "LIVE" else "Live trade · Angel One"),4.8,"#94a3b8",ha="center")
+    grad(ax,72,1076,W-144,160,g1,g2,22,z=3)
+    T(ax,112,1131,"NET P&L",7.2,"#ffffffdd","bold"); T(ax,112,1181,"after all charges",5.4,"#ffffffcc")
+    T(ax,W-112,1156,("+ " if win else "− ")+f"₹ {abs(d['net']):,.2f}",17,"#fff","bold","right")
+    T(ax,W/2,1296,"Charges as per Angel One (Options): brokerage ₹20/order · STT 0.15% sell · exchange · GST 18% · stamp · SEBI",4.8,"#94a3b8",ha="center")
+    T(ax,W/2,1331,("Paper trade · real market data · virtual fund" if d["mode"] != "LIVE" else "Live trade · Angel One"),4.8,"#94a3b8",ha="center")
     fig.savefig(path,dpi=DPI,facecolor="#e9eef6",pil_kwargs={"quality":95}); plt.close(fig)
     return path
