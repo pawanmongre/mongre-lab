@@ -1,0 +1,36 @@
+name: Paper ledger (one-off, sirf P&L)
+
+on:
+  workflow_dispatch: {}
+
+jobs:
+  ledger:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            lvl
+            live
+          key: lvl-none-${{ github.run_id }}
+          restore-keys: lvl-store-
+      - name: Show
+        run: |
+          ls -la live | grep -v candle_cache || true
+          python3 - <<'PY'
+          import json, glob, os, re
+          b = json.load(open("live/mongre_balance.json")) if os.path.exists("live/mongre_balance.json") else {}
+          print("BAL", json.dumps({k: v for k, v in b.items() if k != "days"}))
+          for d in b.get("days", []): print("DAYROW", json.dumps(d))
+          for f in sorted(glob.glob("live/*state*.json")):
+              s = json.load(open(f)); c = s.get("closed", [])
+              print("STATE", f, "day", s.get("day"), "done", s.get("done"), "realized", round(s.get("realized", 0), 2),
+                    "gross", round(s.get("gross", 0), 2), "charges", round(s.get("charges", 0), 2), "closed", len(c), "open", len(s.get("positions", [])))
+              for x in c: print("TR", x.get("e_t"), x.get("t"), x.get("s"), x.get("lv"), x.get("qty"), x.get("in"), x.get("out"), x.get("why"), x.get("net"))
+          L = "live/mongre_level_log.txt"
+          if os.path.exists(L):
+              for ln in open(L, errors="ignore"):
+                  if re.search(r"DIN KHATAM|realised NET|Profit account|START|shuru", ln) and "bot" not in ln.lower():
+                      print("LOG", ln.rstrip()[:300])
+          PY
