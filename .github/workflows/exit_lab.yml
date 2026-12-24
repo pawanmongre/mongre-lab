@@ -2,6 +2,11 @@ name: Exit lab (1m backfill + exit variants)
 
 on:
   workflow_dispatch:
+    inputs:
+      script:
+        description: lab script
+        required: false
+        default: exit_lab.py
 
 permissions:
   contents: write
@@ -38,7 +43,7 @@ jobs:
           ANGEL_CLIENT_CODE:  ${{ secrets.ANGEL_CLIENT_CODE }}
           ANGEL_PASSWORD:     ${{ secrets.ANGEL_PASSWORD }}
           ANGEL_TOTP_SECRET:  ${{ secrets.ANGEL_TOTP_SECRET }}
-        run: python lab/exit_lab.py arch/archive 2>&1 | grep -E "RES\||DAYS|rows|DONE|Error|Traceback|fail" || true
+        run: python lab/${{ github.event.inputs.script || 'exit_lab.py' }} arch/archive 2>&1 | grep -E "RES\||DAYS|rows|DONE|Error|Traceback|fail" || true
       - name: Commit
         run: |
           cd arch
@@ -46,5 +51,5 @@ jobs:
           git config user.email bot@users.noreply.github.com
           git add -A archive
           git diff --cached --quiet && { echo "kuch naya nahi"; exit 0; }
-          git commit -qm "backfill 1m"
+          git commit -qm "backfill ${{ github.event.inputs.script }}"
           for i in 1 2 3; do git pull -q --rebase && git push -q && break; sleep 5; done
