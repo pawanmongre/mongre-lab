@@ -457,6 +457,15 @@ def trade_report():
 
 def handle_cmd(text):
     cmd = text.strip().split()[0].split("@")[0].lower().lstrip("/") if text.strip() else ""
+    if cmd in ("tlog", "log", "check"):
+        try:
+            lines = open(os.path.join(ROOT, "live", "mongre_level_log.txt"), encoding="utf-8").read().splitlines()[-25:]
+            import re as _re
+            txt = "\n".join(_re.sub(r"bot\d+:[\w-]+", "bot***", l)[:180] for l in lines) or "(log khaali)"
+        except Exception as e:
+            txt = f"trader log nahi mila: {type(e).__name__}"
+        tg("🩺 TRADER LOG (aakhri 25 line):\n" + txt[-3900:])
+        return
     if cmd in ("trade", "trades", "trader", "update"):
         trade_report()
     elif cmd in ("pnl", "p&l", "profit"):
