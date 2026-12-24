@@ -50,6 +50,7 @@ ENTRY_BUF = 0.50        # LIMIT BUY = LTP + 0.50 (bharne ke liye)
 SHARE_WAIT = int(os.getenv("MONGRE_SHARE_WAIT", "45"))   # tracker ki candle ka max intezaar (sec), phir khud fetch
 MAX_CHASE = float(os.getenv("MONGRE_MAX_CHASE", "5.0"))   # candle close se itne point se zyada upar ho to entry nahi
 SL_LIMIT_GAP = 2.00     # SL-LIMIT: price = trigger - 2.00
+LEVEL_FAIL_15M = os.getenv("MONGRE_LEVEL_FAIL", "1") == "1"   # 15m close trigger ke neeche -> exit
 EXIT_BUF = 1.00         # 15:20 exit LIMIT SELL = LTP - 1.00
 
 # ── Angel One charges (angelone.in/pricing, Options; STT Budget-2026 ke baad 0.15%) ──
@@ -242,9 +243,9 @@ class Bot:
                 time.sleep(1.05)
         return out
 
-    def candles(self, o):
+    def candles(self, o, direct=False):
         n = now()
-        if ON_GITHUB and not getattr(self, "_share_fail", False):   # level tracker ne jo candles laaye, wahi use karo
+        if ON_GITHUB and not direct and not getattr(self, "_share_fail", False):   # level tracker ne jo candles laaye, wahi use karo
             want = n.replace(second=0, microsecond=0, minute=n.minute - n.minute % 5) - timedelta(minutes=5)
             f = os.path.join(HERE, "candle_cache", f"{o['t']}.json")
             end = time.time() + SHARE_WAIT
@@ -538,6 +539,51 @@ class Bot:
             self.tg(_re.sub(r"<[^>]+>", "", head) + f"\nGross Rs {gross:+,.2f} | charges Rs {chg:,.2f} (buy {buy_c:,.2f} + sell {sc['total']:,.2f}, STT {sc['stt']:.2f})"
                     f"\nAAJ: gross Rs {self.st['gross']:+,.2f} | charges Rs {self.st['charges']:,.2f}\n{self.fund_line()}")
 
+    def level_fail(self):
+        """15 minute candle trigger level ke neeche close (target se pehle) -> turant exit. 18% hard SL alag se laga rehta hai."""
+        n = now()
+        for p in list(self.st["positions"]):
+            if p["hit"] or not LEVEL_FAIL_15M:
+                continue
+            o = p["o"]
+            if "lf_from" not in p:                       # entry ke baad wali pehli 15m candle
+                p["lf_from"] = (p.get("conf_t") or "")[6:11] or n.strftime("%H:%M")
+            cs = self.candles(o, direct=True)
+            time.sleep(0.4)
+            for k in cs:                                 # 15m candle ka aakhri 5m hissa: :10 :25 :40 :55 par shuru
+                end = k["t"] + timedelta(minutes=5)
+                if k["t"].minute % 15 != 10 or end.strftime("%H:%M") <= p["lf_from"] or end > n:
+                    continue
+                if f"{end:%H:%M}" in p.get("lf_seen", []):
+                    continue
+                p.setdefault("lf_seen", []).append(f"{end:%H:%M}")
+                if k["c"] < p["trig"]:
+                    st15 = end - timedelta(minutes=15)
+                    log(f"LEVEL FAIL {o['s']} 15m {st15:%H:%M}-{end:%H:%M} close {k['c']:.2f} < {p['trig']}")
+                    p["lf_info"] = f"15m {st15:%H:%M}-{end:%H:%M} close {k['c']:.2f} < {p['trig']}"
+                    self.exit_now(p, "LEVEL FAIL")
+                    break
+        self.save()
+
+    def exit_now(self, p, why):
+        lt = self.ltps([p["o"]])
+        ltp = lt.get(p["o"]["t"])
+        if ltp is None:
+            return
+        if self.mode == "LIVE":
+            self.cancel(p["sl_oid"], "STOPLOSS")
+            oid = self.place(p["o"], "SELL", p["qty"], tick(max(0.05, ltp - EXIT_BUF)))
+            for _ in range(15):
+                time.sleep(1)
+                x = self.order_status(oid) or {}
+                if str(x.get("status", "")).lower() == "complete":
+                    ltp = float(x.get("averageprice") or ltp); break
+            else:
+                self.tg(f"⚠⚠ {why} EXIT NAHI BHARA {p['o']['s']} — TURANT APP SE BECHIYE")
+                p["sl_oid"] = oid
+                return
+        self.close(p, ltp, why)
+
     def square_off(self):
         lt = self.ltps([p["o"] for p in self.st["positions"]]) if self.st["positions"] else {}
         for p in list(self.st["positions"]):
@@ -669,7 +715,7 @@ class Bot:
             self.st["start_msg"] = True; self.save()
             self.tg(f"▶ MONGRE LEVEL [{self.mode}] shuru | aaj ka trading fund Rs {self.st['cap']:,.2f} | Profit account Rs {self.bal['pnl_account']:+,.2f} ({len(self.bal['days'])} din"
                 f"{', Angel free cash ' + format(self.broker_cash() or 0, ',.2f') if self.mode == 'LIVE' else ''})\n"
-                f"Niyam: har level pehle 2 lot, fund kam to 1 lot | SL {SL_PCT * 100:.0f}% | target ke baad 1pt trail | 15:20 sab band")
+                f"Niyam: har level pehle 2 lot, fund kam to 1 lot | SL {SL_PCT * 100:.0f}% | 15m close level ke neeche = exit | target ke baad 1pt trail | 15:20 sab band")
         last5 = None
         while True:
             n = now()
@@ -699,6 +745,11 @@ class Bot:
                 last5 = slot
                 try:
                     self.check_signals()
+                except Exception:
+                    log(traceback.format_exc())
+                try:
+                    if self.st["positions"] and n.minute % 15 == 0:   # 15m candle abhi band hui
+                        self.level_fail()
                 except Exception:
                     log(traceback.format_exc())
             try:
