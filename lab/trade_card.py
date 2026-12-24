@@ -58,8 +58,8 @@ def trade_card(path,d):
     mfe=d["peak"]-d["entry"]; mfe_rs=mfe*d["qty"]; mfe_pct=mfe/d["entry"]*100 if d["entry"] else 0
     rbox(ax,72,790,W-144,96,"#fff7ed",16,3,ec="#fed7aa",lw=1.2)
     rbox(ax,88,812,150,52,"#d97706",26,4); T(ax,163,838,"▲ MAX HIGH",5.6,"#fff","bold","center")
-    T(ax,262,838,f"Entry ke baad sabse upar {d['peak']:.2f}"+(f"  ({d['peak_t'][:5]})" if d.get('peak_t') else ""),6.2,"#7c2d12","bold")
-    T(ax,W-90,838,f"{mfe:+.2f} pts · {'+' if mfe_rs>=0 else '-'}₹{abs(mfe_rs):,.2f} · {mfe_pct:+.2f}%",6.4,"#b45309","bold","right")
+    T(ax,262,822,f"Entry ke baad sabse upar {d['peak']:.2f}"+(f"  ({d['peak_t'][:5]})" if d.get('peak_t') else ""),6.2,"#7c2d12","bold")
+    T(ax,262,858,f"{mfe:+.2f} pts · {'+' if mfe_rs>=0 else '-'}₹{abs(mfe_rs):,.2f} · {mfe_pct:+.2f}%",6.4,"#b45309","bold")
     # price ruler
     y=700; x0,x1=110,W-110
     lo=min(d["sl"],d["exit"])-2; hi=max(d["tgt"],d["peak"],d["exit"])+2
