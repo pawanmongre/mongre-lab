@@ -13,6 +13,8 @@ TXN = {"NFO": 0.000355299, "BFO": 0.000325}; IPFT = {"NFO": 1e-9, "BFO": 0.0}
 CAP, SLP, BUF, CHASE, TRAIL = 50000.0, float(os.getenv("SL", "0.18")), 0.5, 5.0, 1.0
 LOT = {"NIFTY": 65, "SENSEX": 20}
 LF15 = os.getenv("LF15") == "1"
+TOOTA_FROM = os.getenv("TOOTA_FROM", "00:00")   # "level toota" niyam kab se laga (24 Dec: 11:09)
+LTPW = float(os.getenv("LTPW", "0.75"))        # scan ~45s baad: 1m candle ka open + 0.75*(close-open)
 
 
 def chg(seg, side, v):
@@ -76,9 +78,9 @@ def simulate(by, syms):
     realized, openp = 0.0, []
     for end, s, trig, tgt, close, i0 in sig:
         if busy.get((s, trig), "00:00") > end: skips["pehle se khula"] += 1; continue
-        m1 = by[s]; ltp = m1[i0]["c"]
+        m1 = by[s]; ltp = round(m1[i0]["o"] + LTPW * (m1[i0]["c"] - m1[i0]["o"]), 2)
         if ltp >= tgt or ltp > close + CHASE: skips["der ho gayi"] += 1; continue
-        if ltp < trig: skips["level toota"] += 1; continue
+        if ltp < trig and end >= TOOTA_FROM[:5]: skips["level toota"] += 1; continue
         mk = "NIFTY" if s.startswith("NIFTY") else "SENSEX"; seg = SEG[mk]
         e = round(ltp + BUF, 2)
         still = []
