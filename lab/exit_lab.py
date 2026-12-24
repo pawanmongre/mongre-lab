@@ -12,6 +12,8 @@ LEVELS = [(85, 95), (95, 103), (110, 120), (130, 145), (145, 165)]
 SEG = {"NIFTY": "NFO", "SENSEX": "BFO"}; LOT = {"NIFTY": 65, "SENSEX": 20}
 TXN = {"NFO": 0.000355299, "BFO": 0.000325}; IPFT = {"NFO": 1e-9, "BFO": 0.0}
 CAP, SLP, BUF, CHASE = 50000.0, 0.18, 0.5, 5.0
+WIN = [os.getenv("WIN_A", "09:20"), os.getenv("WIN_B", "15:10")]
+ONLY = os.getenv("ONLY", "")
 
 
 def chg(seg, side, v):
@@ -154,11 +156,11 @@ def simulate(by, mode, lf=True):
     for d in days:
         sig = []
         for (dd, s, m), m1 in by.items():
-            if dd != d or len(m1) < 30: continue
+            if dd != d or len(m1) < 30 or (ONLY and m != ONLY): continue
             c5 = five(m1); idx = {k["t"]: i for i, k in enumerate(m1)}
             for j in range(1, len(c5)):
                 k, prev = c5[j], c5[j - 1]["c"]; end = add(k["t"], 5)
-                if not ("09:20" <= end <= "15:10"): continue
+                if not (WIN[0] <= end <= WIN[1]): continue
                 for trig, tgt in LEVELS:
                     if k["c"] > trig and prev <= trig and k["c"] < tgt and end in idx:
                         sig.append((end, s, m, trig, tgt, k["c"], idx[end]))
