@@ -1,0 +1,23 @@
+{
+ "day": "2026-12-24",
+ "markets": {
+  "NIFTY": {
+   "spot_close": 25263.65,
+   "expiries": [
+    "2026-12-29",
+    "2027-01-05"
+   ]
+  },
+  "SENSEX": {
+   "spot_close": 82155.2,
+   "expiries": [
+    "2026-12-24",
+    "2026-12-31"
+   ]
+  }
+ },
+ "paper_trades": 40,
+ "rows": 78779,
+ "missing": [],
+ "contracts": 247
+}
