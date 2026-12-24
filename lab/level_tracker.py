@@ -26,6 +26,17 @@ import instruments
 IST = timezone(timedelta(hours=5, minutes=30))
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LVL = os.path.join(ROOT, "lvl")
+CCACHE = os.path.join(ROOT, "live", "candle_cache")          # trader ke saath candles share — Angel rate limit bachao
+TRADER_LEVELS = [(85, 95), (95, 103), (110, 120), (130, 145), (145, 165)]
+
+
+def share_candles(token, rows):
+    try:
+        os.makedirs(CCACHE, exist_ok=True)
+        f = os.path.join(CCACHE, f"{token}.json"); tmp = f + ".tmp"
+        json.dump({"at": time.time(), "c": rows[-4:]}, open(tmp, "w")); os.replace(tmp, f)
+    except Exception:
+        pass
 SIGNALS = os.path.join(LVL, "level_signals.csv")
 STATE = os.path.join(LVL, "tracker_state.json")
 LEVELS = [(60, 65), (68, 72), (78, 85), (85, 95), (95, 103), (110, 120), (130, 145), (145, 165), (165, 190)]
@@ -200,10 +211,14 @@ def process(market, st, final=False, full=False, silent=False):
         lt = ltps(seg, [o["t"] for o in ch])
         open_toks = {k.split("|")[1] for k, v in st["alerted"].items() if k.startswith(market + "|") and v == "OPEN"}
         cand = [o for o in ch if BAND[0] <= lt.get(str(o["t"]), -1) <= BAND[1] or str(o["t"]) in open_toks]
+        # trader ke kaam wale option pehle (LTP kisi trader level ke andar)
+        cand.sort(key=lambda o: 0 if any(a <= lt.get(str(o["t"]), -1) < b for a, b in TRADER_LEVELS) else 1)
     hist = stats()
     evs, rows = [], []
     for o in cand:
         cs = candles_today(o["t"], seg, day0, n)
+        if cs and not full:
+            share_candles(o["t"], cs)
         cs = [k for k in cs if datetime.strptime(k["t"], "%Y-%m-%d %H:%M").replace(tzinfo=IST) + timedelta(minutes=5)
               <= n - timedelta(seconds=5) and k["t"][:10] == n.strftime("%Y-%m-%d")]
         time.sleep(0.4)

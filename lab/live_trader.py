@@ -47,6 +47,7 @@ MIN_LOTS = 1
 SL_PCT = float(os.getenv("MONGRE_SL_PCT", "0.18"))   # entry se 18% neeche
 TRAIL = 1.0
 ENTRY_BUF = 0.50        # LIMIT BUY = LTP + 0.50 (bharne ke liye)
+SHARE_WAIT = int(os.getenv("MONGRE_SHARE_WAIT", "45"))   # tracker ki candle ka max intezaar (sec), phir khud fetch
 MAX_CHASE = float(os.getenv("MONGRE_MAX_CHASE", "5.0"))   # candle close se itne point se zyada upar ho to entry nahi
 SL_LIMIT_GAP = 2.00     # SL-LIMIT: price = trigger - 2.00
 EXIT_BUF = 1.00         # 15:20 exit LIMIT SELL = LTP - 1.00
@@ -242,6 +243,27 @@ class Bot:
 
     def candles(self, o):
         n = now()
+        if ON_GITHUB and not getattr(self, "_share_fail", False):   # level tracker ne jo candles laaye, wahi use karo
+            want = n.replace(second=0, microsecond=0, minute=n.minute - n.minute % 5) - timedelta(minutes=5)
+            f = os.path.join(HERE, "candle_cache", f"{o['t']}.json")
+            end = time.time() + SHARE_WAIT
+            while time.time() < end:
+                try:
+                    d = json.load(open(f))
+                    rows = d.get("c") or []
+                    if rows and time.time() - d.get("at", 0) < 400:
+                        last = datetime.strptime(rows[-1]["t"], "%Y-%m-%d %H:%M").replace(tzinfo=IST)
+                        if last >= want:
+                            out = []
+                            for x in rows:
+                                t = datetime.strptime(x["t"], "%Y-%m-%d %H:%M").replace(tzinfo=IST)
+                                if t + timedelta(minutes=5) <= n - timedelta(seconds=3) or t <= want:
+                                    out.append({"t": t, "o": x["o"], "h": x["h"], "l": x["l"], "c": x["c"]})
+                            return [k for k in out if k["t"] <= want]
+                except Exception:
+                    pass
+                time.sleep(1)
+            self._share_fail = True                       # tracker se nahi mili — is scan me baaki khud laao
         p = {"exchange": o["seg"], "symboltoken": o["t"], "interval": "FIVE_MINUTE",
              "fromdate": n.strftime("%Y-%m-%d 09:15"), "todate": n.strftime("%Y-%m-%d %H:%M")}
         r = self.call("getCandleData", p)
@@ -534,12 +556,13 @@ class Bot:
 
     # ───────── signal check (har 5m candle close ke baad) ─────────
     def check_signals(self):
+        self._share_fail = False
         self.load_chain()
         allo = [o for m in self.chain for o in self.chain[m]]
         lt = self.ltps(allo)
         # sirf wahi option jinka LTP kisi level ke paas (trigger-15 se target ke neeche) — scan tez, entry jaldi
         cand = [o for o in allo if BAND[0] <= lt.get(o["t"], -1) <= BAND[1]
-                and any(tr - 15 <= lt[o["t"]] < tg for tr, tg in LEVELS)]
+                and any(tr <= lt[o["t"]] < tg for tr, tg in LEVELS)]
         n = now()
         for o in cand:
             cs = self.candles(o)
