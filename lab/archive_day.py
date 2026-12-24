@@ -79,6 +79,12 @@ def main():
                        "gross": s.get("gross"), "charges": s.get("charges")},
                       open(os.path.join(OUT, day, "paper_trades.json"), "w"), indent=1, default=str)
             meta["paper_trades"] = len(s.get("closed", []))
+    lp = f"live/ltp_path_{day}.csv"
+    if os.path.exists(lp):
+        import shutil
+        with open(lp, "rb") as a, gzip.open(os.path.join(OUT, day, "ltp_path.csv.gz"), "wb") as b:
+            shutil.copyfileobj(a, b)
+        meta["ltp_path"] = True
     meta.update({"rows": len(rows), "missing": miss, "contracts": len({r[0] for r in rows})})
     json.dump(meta, open(os.path.join(OUT, day, "meta.json"), "w"), indent=1)
     print("ARCHIVE", json.dumps(meta)[:500])

@@ -431,6 +431,15 @@ class Bot:
         if not self.st["positions"]:
             return
         lt = self.ltps([p["o"] for p in self.st["positions"]])
+        try:   # har poll ka LTP save — baad me paper vs backtest exact milaan ke liye
+            n_ = now()
+            with open(os.path.join(HERE, f"ltp_path_{n_:%Y-%m-%d}.csv"), "a") as f:
+                for p in self.st["positions"]:
+                    v = lt.get(p["o"]["t"])
+                    if v is not None:
+                        f.write(f"{n_:%H:%M:%S},{p['o']['s']},{p['trig']},{v}\n")
+        except Exception:
+            pass
         book = (self.call("orderBook") or {}) if self.mode == "LIVE" else None
         for p in list(self.st["positions"]):
             ltp = lt.get(p["o"]["t"])
