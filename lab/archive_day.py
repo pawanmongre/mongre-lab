@@ -68,6 +68,8 @@ def main():
                 for x in data:
                     rows.append([o["s"], o["t"], e.isoformat(), o["k"], o["cp"], str(x[0])[:16].replace("T", " "), *x[1:6]])
         print(m, "rows so far", len(rows), flush=True)
+    if not rows:
+        print("ARCHIVE koi data nahi (chhutti?)", day); return
     os.makedirs(os.path.join(OUT, day), exist_ok=True)
     with gzip.open(os.path.join(OUT, day, "candles_1m.csv.gz"), "wt", newline="") as f:
         w = csv.writer(f); w.writerow(["sym", "token", "expiry", "strike", "cp", "t", "o", "h", "l", "c", "v"]); w.writerows(rows)
