@@ -43,6 +43,23 @@ jobs:
           ANGEL_CLIENT_CODE:  ${{ secrets.ANGEL_CLIENT_CODE }}
           ANGEL_PASSWORD:     ${{ secrets.ANGEL_PASSWORD }}
           ANGEL_TOTP_SECRET:  ${{ secrets.ANGEL_TOTP_SECRET }}
+          ANGEL_RO_1_API_KEY: ${{ secrets.ANGEL_RO_1_API_KEY }}
+          ANGEL_RO_1_CLIENT_CODE: ${{ secrets.ANGEL_RO_1_CLIENT_CODE }}
+          ANGEL_RO_1_PASSWORD: ${{ secrets.ANGEL_RO_1_PASSWORD }}
+          ANGEL_RO_1_TOTP_SECRET: ${{ secrets.ANGEL_RO_1_TOTP_SECRET }}
+          ANGEL_RO_2_API_KEY: ${{ secrets.ANGEL_RO_2_API_KEY }}
+          ANGEL_RO_2_CLIENT_CODE: ${{ secrets.ANGEL_RO_2_CLIENT_CODE }}
+          ANGEL_RO_2_PASSWORD: ${{ secrets.ANGEL_RO_2_PASSWORD }}
+          ANGEL_RO_2_TOTP_SECRET: ${{ secrets.ANGEL_RO_2_TOTP_SECRET }}
+          ANGEL_RO_3_API_KEY: ${{ secrets.ANGEL_RO_3_API_KEY }}
+          ANGEL_RO_3_CLIENT_CODE: ${{ secrets.ANGEL_RO_3_CLIENT_CODE }}
+          ANGEL_RO_3_PASSWORD: ${{ secrets.ANGEL_RO_3_PASSWORD }}
+          ANGEL_RO_3_TOTP_SECRET: ${{ secrets.ANGEL_RO_3_TOTP_SECRET }}
+          ANGEL_RO_4_API_KEY: ${{ secrets.ANGEL_RO_4_API_KEY }}
+          ANGEL_RO_4_CLIENT_CODE: ${{ secrets.ANGEL_RO_4_CLIENT_CODE }}
+          ANGEL_RO_4_PASSWORD: ${{ secrets.ANGEL_RO_4_PASSWORD }}
+          ANGEL_RO_4_TOTP_SECRET: ${{ secrets.ANGEL_RO_4_TOTP_SECRET }}
+          ANGEL_PROFILES: "ANGEL_RO_3,ANGEL_RO_4,ANGEL"
         run: python lab/${{ github.event.inputs.script || 'exit_lab.py' }} arch/archive 2>&1 | grep -E "RES\||DAYS|rows|DONE|Error|Traceback|fail" || true
       - name: Commit
         run: |

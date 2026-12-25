@@ -171,13 +171,28 @@ class Bot:
             logging.getLogger().setLevel(logging.CRITICAL)
         except Exception:
             pass
-        sc = SmartConnect(api_key=os.getenv("ANGEL_API_KEY"))
-        r = sc.generateSession(os.getenv("ANGEL_CLIENT_CODE"), os.getenv("ANGEL_PASSWORD"),
-                               pyotp.TOTP(os.getenv("ANGEL_TOTP_SECRET")).now())
-        if not r or not r.get("status"):
-            raise RuntimeError(f"Angel login fail: {r}")
-        self.sc = sc
-        log("Angel login ok")
+        # LIVE: orders hamesha MAIN account (ANGEL_*) se. PAPER: data wale account (MONGRE_TRADER_PROFILES), failover ke saath.
+        if self.mode == "LIVE":
+            plist = ["ANGEL"]
+        else:
+            plist = [x.strip() for x in (os.getenv("MONGRE_TRADER_PROFILES") or "ANGEL").split(",") if x.strip()]
+        err = []
+        for pf in plist:
+            k = {f: os.getenv(f"{pf}_{f}") for f in ("API_KEY", "CLIENT_CODE", "PASSWORD", "TOTP_SECRET")}
+            if not all(k.values()):
+                continue
+            try:
+                sc = SmartConnect(api_key=k["API_KEY"])
+                r = sc.generateSession(k["CLIENT_CODE"], k["PASSWORD"], pyotp.TOTP(k["TOTP_SECRET"]).now())
+                if r and r.get("status"):
+                    self.sc = sc; self.profile = pf
+                    log(f"Angel login ok ({pf})")
+                    return
+                err.append(f"{pf}: {str((r or {}).get('message', ''))[:60]}")
+            except Exception as e:
+                err.append(f"{pf}: {str(e)[:60]}")
+            time.sleep(2)
+        raise RuntimeError("Angel login fail: " + " | ".join(err or ["koi account secrets nahi"]))
 
     def call(self, fn, *a, **k):
         for i in range(3):

@@ -8,7 +8,8 @@ Angel One SmartAPI se NIFTY 50 aur SENSEX ka 5-minute spot data laata hai.
 
 Secrets (GitHub Secrets / environment): ANGEL_API_KEY, ANGEL_CLIENT_CODE, ANGEL_PASSWORD (PIN), ANGEL_TOTP_SECRET
 """
-import os, sys, time
+import os
+import time, sys
 from datetime import datetime, timedelta, timezone
 
 import pandas as pd
@@ -43,21 +44,44 @@ def need_fetch(path, now):
     return pd.to_datetime(last.iloc[0]).date() < expected_last_day(now)
 
 
-def login():
-    if _SESSION["sc"] is not None:
-        return _SESSION["sc"]
+def creds(prefix):
+    """prefix 'ANGEL' -> ANGEL_API_KEY...; 'ANGEL_RO_1' -> ANGEL_RO_1_API_KEY..."""
+    k = {f: os.getenv(f"{prefix}_{f}") for f in ("API_KEY", "CLIENT_CODE", "PASSWORD", "TOTP_SECRET")}
+    return k if all(k.values()) else None
+
+
+def profiles(var="ANGEL_PROFILES"):
+    """Kaam ke hisaab se account list (pehla mukhya, baaki failover). Secret na ho to wo account chhod do."""
+    lst = [x.strip() for x in (os.getenv(var) or os.getenv("ANGEL_PROFILES") or "ANGEL").split(",") if x.strip()]
+    return [p for p in lst if creds(p)] or ["ANGEL"]
+
+
+def session_for(prefix):
     import pyotp
     from SmartApi import SmartConnect
-    k = {v: os.getenv(v) for v in ("ANGEL_API_KEY", "ANGEL_CLIENT_CODE", "ANGEL_PASSWORD", "ANGEL_TOTP_SECRET")}
-    miss = [n for n, v in k.items() if not v]
-    if miss:
-        raise RuntimeError("ye secrets missing hain: " + ", ".join(miss))
-    sc = SmartConnect(api_key=k["ANGEL_API_KEY"])
-    r = sc.generateSession(k["ANGEL_CLIENT_CODE"], k["ANGEL_PASSWORD"], pyotp.TOTP(k["ANGEL_TOTP_SECRET"]).now())
+    k = creds(prefix)
+    if not k:
+        raise RuntimeError(f"{prefix}: secrets missing")
+    sc = SmartConnect(api_key=k["API_KEY"])
+    r = sc.generateSession(k["CLIENT_CODE"], k["PASSWORD"], pyotp.TOTP(k["TOTP_SECRET"]).now())
     if not r or not r.get("status"):
-        raise RuntimeError(f"Angel login fail: {r}")
-    _SESSION["sc"] = sc
+        raise RuntimeError(f"{prefix}: login fail {str((r or {}).get('message', ''))[:60]}")
     return sc
+
+
+def login(var="ANGEL_PROFILES"):
+    if _SESSION["sc"] is not None:
+        return _SESSION["sc"]
+    err = []
+    for p in profiles(var):
+        try:
+            sc = session_for(p)
+            _SESSION["sc"] = sc; _SESSION["profile"] = p
+            print(f"[angel] login ok: {p}", flush=True)
+            return sc
+        except Exception as e:
+            err.append(str(e)[:80]); time.sleep(2)
+    raise RuntimeError("Angel login fail (sab account): " + " | ".join(err))
 
 
 def fetch_range(sc, ex, token, start, end):
