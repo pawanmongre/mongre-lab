@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Upstox se NIFTY 50 + SENSEX spot 1-minute history (V3, Jan 2022 se; 1 request = 1 mahina).
 Ye API bina login ke chalti hai. Output: archive/upstox_spot_1m.csv.gz  (m,t,o,h,l,c)"""
-import csv, gzip, json, os, sys, time, urllib.request, urllib.parse
+import csv, gzip, json, os, sys, time, urllib.request, urllib.parse, urllib.error
 from datetime import date, timedelta
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else "arch/archive"
@@ -12,13 +12,17 @@ TOKEN = os.getenv("UPSTOX_ANALYTICS_TOKEN") or ""
 
 
 def get(url):
-    h = {"Accept": "application/json"}
+    h = {"Accept": "application/json", "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) mongre-lab/1.0"}
     if TOKEN:
         h["Authorization"] = "Bearer " + TOKEN
     for a in range(6):
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=30) as r:
                 return json.loads(r.read().decode())
+        except urllib.error.HTTPError as e:
+            print("retry", a, e.code, e.read().decode()[:120], flush=True)
+            if e.code in (401, 403): return None
+            time.sleep(3 * (a + 1))
         except Exception as e:
             print("retry", a, str(e)[:80], flush=True); time.sleep(3 * (a + 1))
     return None

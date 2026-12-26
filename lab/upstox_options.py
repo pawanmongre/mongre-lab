@@ -4,7 +4,7 @@
 Strike: har din subah ke spot se ATM +-12 (live trader +-10 leta hai; thoda zyada taaki kuch chhoote nahi).
 Token: UPSTOX_ANALYTICS_TOKEN (GitHub secret). Output: archive/upstox_opt/<MKT>_<expiry>.csv.gz
 Pehle se bani file chhod di jaati hai (dobara chalane par wahi se aage)."""
-import csv, gzip, json, os, sys, time, urllib.request, urllib.parse
+import csv, gzip, json, os, sys, time, urllib.request, urllib.parse, urllib.error
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 
@@ -24,7 +24,7 @@ if not TOKEN:
 
 def get(path, params=None):
     url = "https://api.upstox.com" + path + (("?" + urllib.parse.urlencode(params)) if params else "")
-    h = {"Accept": "application/json", "Authorization": "Bearer " + TOKEN}
+    h = {"Accept": "application/json", "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) mongre-lab/1.0", "Authorization": "Bearer " + TOKEN}
     for a in range(6):
         CALLS[0] += 1
         try:
