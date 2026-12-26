@@ -6,7 +6,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fetch_angel, instruments
 import level_tracker as L
 out = sys.argv[1] if len(sys.argv) > 1 else "arch/archive"
-sc = fetch_angel.login(); n = L.now(); rows = []
+sc = None
+for k in range(10):
+    try:
+        fetch_angel._SESSION["sc"] = None; sc = fetch_angel.login(); break
+    except Exception as e:
+        print("login retry", k, str(e)[:40]); time.sleep(15 + 10 * k)
+if sc is None: sys.exit("login fail")
+n = L.now(); rows = []
 for m in L.MARKETS:
     ex, tk = instruments.index_token(m)
     end = n
