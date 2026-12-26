@@ -18,7 +18,7 @@ concurrency:
 jobs:
   archive:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -60,7 +60,8 @@ jobs:
           ANGEL_RO_4_PASSWORD: ${{ secrets.ANGEL_RO_4_PASSWORD }}
           ANGEL_RO_4_TOTP_SECRET: ${{ secrets.ANGEL_RO_4_TOTP_SECRET }}
           ANGEL_PROFILES: "ANGEL_RO_3,ANGEL_RO_4,ANGEL"
-        run: python lab/${{ github.event.inputs.script || 'exit_lab.py' }} arch/archive 2>&1 | grep -E "RES\||DAYS|rows|DONE|Error|Traceback|fail" || true
+          UPSTOX_ANALYTICS_TOKEN: ${{ secrets.UPSTOX_ANALYTICS_TOKEN }}
+        run: python lab/${{ github.event.inputs.script || 'exit_lab.py' }} arch/archive 2>&1 | grep -E "RES\||DAYS|rows|DONE|Error|Traceback|fail|OPT|expiries|token|khali|samay|400" || true
       - name: Commit
         run: |
           cd arch
