@@ -1,0 +1,26 @@
+{
+ "day": "2026-12-28",
+ "markets": {
+  "NIFTY": {
+   "spot_close": 25351.2,
+   "expiries": [
+    "2026-12-29",
+    "2027-01-05"
+   ]
+  },
+  "SENSEX": {
+   "spot_close": 82486.16,
+   "expiries": [
+    "2026-12-31",
+    "2027-01-07"
+   ]
+  }
+ },
+ "paper_trades": 49,
+ "ltp_path": true,
+ "rows": 70651,
+ "missing": [
+  "SENSEX26DEC82900PE"
+ ],
+ "contracts": 246
+}
