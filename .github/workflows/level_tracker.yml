@@ -73,7 +73,7 @@ jobs:
           ANGEL_RO_4_TOTP_SECRET: ${{ secrets.ANGEL_RO_4_TOTP_SECRET }}
           # ── Angel accounts ka bantwara (har kaam ka apna account + backup; ek par rate-limit to turant dusra) ──
           #   MAIN (ANGEL)  : sirf LIVE order / order book / position / fund  (laptop proxy IP se)
-          #   RO_1 + RO_2   : DATA HUB (level tracker) — sab option ki 5m candle, dono saath; ek ruke to dusra
+          #   RO_1 + RO_2   : LIVE FEED (WebSocket A/B, trader isi se LTP + 5m candle) + level tracker ka record
           #   RO_3 (+RO_4)  : LIVE trader ka LTP (laptop IP se)
           #   RO_4 (+RO_2)  : PAPER trader ka LTP (RO_3 LIVE ke liye khaali)
           ANGEL_PROFILES: "ANGEL_RO_1,ANGEL_RO_2"
@@ -95,6 +95,13 @@ jobs:
           EOD_AUTO_REPORT:      "0"              # market band hone ke baad report sirf maangne par
           TRACKER_5M_TG:        ${{ vars.TRACKER_5M_TG || '0' }}   # 5m level photo: band (1 = chalu)
         run: |
+          # LIVE DATA FEED (Angel WebSocket): A = RO_1, B = RO_2 — dono saath (ek toote to dusra). REST rate limit se mukt
+          python lab/angel_feed.py --profile ANGEL_RO_1 --name A --budget 20200 > /dev/null 2>&1 &
+          FA=$!
+          sleep 3
+          python lab/angel_feed.py --profile ANGEL_RO_2 --name B --budget 20200 > /dev/null 2>&1 &
+          FB=$!
+          sleep 3
           if [ "$MONGRE_LEVEL_MODE" = "LIVE" ]; then
             # LIVE (asli order, laptop proxy se) + PAPER (har signal, alag khata) — dono saath
             MONGRE_DATA_PROFILES="ANGEL_RO_3,ANGEL_RO_4" JOB_BUDGET_S=20200 python lab/live_trader.py > /dev/null 2>&1 &
@@ -109,6 +116,7 @@ jobs:
           python lab/level_tracker.py
           wait $TP || true
           wait $TL || true
+          kill $FA $FB 2>/dev/null || true
 
       - name: Save tracker data
         if: always()

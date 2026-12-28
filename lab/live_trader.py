@@ -49,6 +49,8 @@ TRAIL = 1.0
 ENTRY_BUF = 0.50        # LIMIT BUY = LTP + 0.50 (bharne ke liye)
 SHARE_WAIT = int(os.getenv("MONGRE_SHARE_WAIT", "30"))  # candle band hone ke baad tracker (data hub) ka max intezaar (sec), phir khud fetch
 DATA_FNS = ("getCandleData", "getMarketData", "ltpData")
+FEED_ON = os.getenv("MONGRE_FEED", "1") == "1"            # Angel WebSocket feed (angel_feed.py) se LTP + 5m candle
+FEED_SETTLE = 2.0       # candle band hone ke itne sec baad feed ki candle pakki maano (aakhri tick pahunch jaaye)
 PRE_MARGIN = float(os.getenv("MONGRE_PRE_MARGIN", "4.0"))   # namoone aur asli close me farq ki gunjaish (point)
 DATA_GAP = {"getCandleData": 0.75, "getMarketData": 0.35, "ltpData": 0.35}   # har account par faasla (Angel: candle 3/sec, LTP 10/sec)
 # Der se pakda signal: LTP agle level ke andar (trigger se MAX_CHASE tak) ho to us level par entry. PAPER me chalu; LIVE sirf MONGRE_LEVEL_JUMP_LIVE=1 par
@@ -324,8 +326,38 @@ class Bot:
             log(f"{m} spot {spot:.2f} expiry {e} strikes {len(self.chain[m])}")
         self.chain_at = time.time()
 
+    def feed(self):
+        """Taaza live feed (A ya B): 3 sec ke andar likha + jud hua. Dono ho to jo zyada der se lagataar juda hai."""
+        if not FEED_ON:
+            return None
+        if time.time() - getattr(self, "_feed_t", 0) < 0.4:
+            return self._feed
+        best = None
+        for nm in ("A", "B"):
+            try:
+                st = json.load(open(os.path.join(HERE, f"feed_{nm}", "state.json")))
+            except Exception:
+                continue
+            if st.get("ok") and time.time() - st.get("at", 0) < 3:
+                age = min((st.get("sub") or {}).values() or [9e18])
+                if best is None or age < best[0]:
+                    best = (age, st)
+        self._feed, self._feed_t = (best[1] if best else None), time.time()
+        return self._feed
+
     def ltps(self, opts):
         out = {}
+        f = self.feed()
+        if f:                                          # live feed se — koi API call nahi
+            L, S = f.get("ltp") or {}, f.get("sub") or {}
+            for o in opts:
+                v, since = L.get(str(o["t"])), S.get(str(o["t"]))
+                # sirf isi jod me aaya bhaav (purane jod ka bacha nahi); token juda na ho to API se
+                if v and since is not None and len(v) >= 3 and v[2] >= since - 1:
+                    out[o["t"]] = float(v[0])
+            opts = [o for o in opts if o["t"] not in out]
+            if not opts:
+                return out
         by = {}
         for o in opts:
             by.setdefault(o["seg"], []).append(o["t"])
@@ -365,6 +397,23 @@ class Bot:
         except Exception:
             return None
 
+    def feed_candles(self, o, want):
+        """Feed ki 5m candle (sirf band ho chuki). Token kam se kam pichhli candle shuru hone se pehle se
+        lagataar dekha ja raha ho (tabhi pichhla close aur abhi ka close dono pakke). Warna None."""
+        f = self.feed()
+        if not f:
+            return None
+        tok = str(o["t"])
+        since = (f.get("sub") or {}).get(tok)
+        close_ts = (want + timedelta(minutes=5)).timestamp()
+        if since is None or since > want.timestamp() - 300 or f.get("at", 0) < close_ts + FEED_SETTLE:
+            return None
+        out = []
+        for b, op, hi, lo, cl in (f.get("c") or {}).get(tok) or []:
+            if b + 300 <= close_ts:
+                out.append({"t": datetime.fromtimestamp(b, IST), "o": op, "h": hi, "l": lo, "c": cl})
+        return out
+
     def candles(self, o, direct=False, want=None, wait=True):
         """GitHub par: data hub (level tracker) ki candles. Hub ne kaam poora kar diya aur ye option nahi laaya,
         ya hub band hai, ya SHARE_WAIT nikal gaya -> khud laao (apne MUKHYA/BACKUP data account se).
@@ -372,6 +421,10 @@ class Bot:
         n = now()
         if want is None:
             want = n.replace(second=0, microsecond=0, minute=n.minute - n.minute % 5) - timedelta(minutes=5)
+        fc = self.feed_candles(o, want)
+        if fc is not None:
+            self._feedn = getattr(self, "_feedn", 0) + 1
+            return fc
         if ON_GITHUB and not direct:
             close_ts = (want + timedelta(minutes=5)).timestamp()
             while True:
@@ -660,7 +713,11 @@ class Bot:
                         f.write(f"{n_:%H:%M:%S},{p['o']['s']},{p['trig']},{v}\n")
         except Exception:
             pass
-        book = (self.call("orderBook") or {}) if self.mode == "LIVE" else None
+        book = None
+        if self.mode == "LIVE":                   # orderBook limit 1/sec — feed ke saath loop tez, isliye 2.5 sec me ek baar
+            if getattr(self, "_book", None) is None or time.time() - getattr(self, "_book_t", 0) >= 2.5:
+                self._book, self._book_t = (self.call("orderBook") or {}), time.time()
+            book = self._book
         for p in list(self.st["positions"]):
             ltp = lt.get(p["o"]["t"])
             if ltp is None:
@@ -862,8 +919,19 @@ class Bot:
                 p0 = prv[t]
                 return any(c > tr - M and p0 <= tr + M and c < tg + M for tr, tg in LEVELS)
             return BAND[0] <= c <= BAND[1] and any(tr - M <= c < tg + M for tr, tg in LEVELS)
-        cand = [o for o in allo if maybe(o)]
-        self._pre_note = f"namoona {'haan' if pre else 'nahi'}/{'haan' if prv else 'nahi'}"
+        f = self.feed()
+        if f:                                      # feed ki candle pakki hone tak (band + 2 sec) ruko, max 5 sec
+            for _ in range(20):
+                if (self.feed() or {}).get("at", 0) >= close_ts + FEED_SETTLE:
+                    break
+                time.sleep(0.25)
+            f = self.feed() or f
+        fsub = (f or {}).get("sub") or {}
+        ffull = {t for t, since in fsub.items() if since <= want.timestamp() - 300}
+        cand = [o for o in allo if str(o["t"]) in ffull or maybe(o)]
+        self._feedn = 0
+        self._pre_note = (f"feed {f.get('name')} {len([o for o in allo if str(o['t']) in ffull])}/{len(allo)}" if f else "feed nahi") + \
+            f", namoona {'haan' if pre else 'nahi'}/{'haan' if prv else 'nahi'}"
         pending = list(cand)
         idle = 0
         while pending:
@@ -884,7 +952,7 @@ class Bot:
                 else:
                     time.sleep(0.5)
         self.save()
-        log(f"SCAN {want + timedelta(minutes=5):%H:%M} cand {len(cand)}/{len(allo)} ({self._pre_note}) | {time.time() - t0:.1f}s | khud laaye {self._direct} | API {self.api_stats()}")
+        log(f"SCAN {want + timedelta(minutes=5):%H:%M} cand {len(cand)}/{len(allo)} ({self._pre_note}) | {time.time() - t0:.1f}s | feed se {self._feedn} | API se {self._direct} | API {self.api_stats()}")
 
     def pre_sample(self, nb):
         """5m candle band hone se theek pehle sab option ka LTP (2 call) — candle close ka andaza.
@@ -1031,7 +1099,7 @@ class Bot:
             if ENTRY_FROM <= hm < ENTRY_TILL and 0 < (nb - n).total_seconds() <= 6 and self._pre_for != nb:
                 self._pre_for = nb
                 self.pre_sample(nb)
-            if ENTRY_FROM <= hm < ENTRY_TILL and n.second >= 20 and slot != last5:
+            if ENTRY_FROM <= hm < ENTRY_TILL and n.second >= (FEED_SETTLE + 1 if self.feed() else 20) and slot != last5:
                 last5 = slot
                 try:
                     self.check_signals()
