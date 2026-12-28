@@ -122,6 +122,7 @@ class Bot:
         self.bal = {"start": self.cap_limit, "balance": self.cap_limit, "days": []}
         self.tg_tok, self.tg_chat = os.getenv("TELEGRAM_BOT_TOKEN"), os.getenv("TELEGRAM_CHAT_ID")
         self.sc = None
+        self.dsc = None
         self.day = now().strftime("%Y-%m-%d")
         self.st = self.load_state()
         self.chain = {}            # market -> list of option dicts
@@ -169,6 +170,7 @@ class Bot:
             import logging, logzero
             logzero.loglevel(logging.CRITICAL)
             logging.getLogger().setLevel(logging.CRITICAL)
+            logging.disable(logging.CRITICAL)      # smartapi 1.5.x ki logs/app.log me bhi password na jaaye
         except Exception:
             pass
         # LIVE: orders hamesha MAIN account (ANGEL_*) se. PAPER: data wale account (MONGRE_TRADER_PROFILES), failover ke saath.
@@ -187,6 +189,8 @@ class Bot:
                 if r and r.get("status"):
                     self.sc = sc; self.profile = pf
                     log(f"Angel login ok ({pf})")
+                    if self.mode == "LIVE":
+                        self.login_data()
                     return
                 err.append(f"{pf}: {str((r or {}).get('message', ''))[:60]}")
             except Exception as e:
@@ -194,10 +198,31 @@ class Bot:
             time.sleep(2)
         raise RuntimeError("Angel login fail: " + " | ".join(err or ["koi account secrets nahi"]))
 
+    def login_data(self):
+        """LIVE: candle/LTP data RO account se (MAIN ki rate limit sirf order ke liye bache). Na mile to MAIN hi."""
+        import pyotp
+        from SmartApi import SmartConnect
+        self.dsc = None
+        for pf in [x.strip() for x in (os.getenv("MONGRE_LIVE_DATA_PROFILES") or "ANGEL_RO_2,ANGEL_RO_4").split(",") if x.strip()]:
+            k = {f: os.getenv(f"{pf}_{f}") for f in ("API_KEY", "CLIENT_CODE", "PASSWORD", "TOTP_SECRET")}
+            if not all(k.values()):
+                continue
+            try:
+                sc = SmartConnect(api_key=k["API_KEY"])
+                r = sc.generateSession(k["CLIENT_CODE"], k["PASSWORD"], pyotp.TOTP(k["TOTP_SECRET"]).now())
+                if r and r.get("status"):
+                    self.dsc = sc
+                    log(f"data login ok ({pf}) — candle/LTP isse, order MAIN se")
+                    return
+            except Exception as e:
+                log(f"data login {pf} fail {str(e)[:80]}")
+        log("data account nahi mila — data bhi MAIN se")
+
     def call(self, fn, *a, **k):
         for i in range(3):
             try:
-                return getattr(self.sc, fn)(*a, **k)
+                sc = self.dsc if (fn in ("getCandleData", "getMarketData", "ltpData") and getattr(self, "dsc", None)) else self.sc
+                return getattr(sc, fn)(*a, **k)
             except Exception as e:
                 log(f"{fn} error {str(e)[:200]} (retry {i + 1})")
                 rate = "access rate" in str(e).lower()
