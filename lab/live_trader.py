@@ -344,15 +344,39 @@ class Bot:
     def locked(self):
         return sum(p["cost"] for p in self.st["positions"])
 
+    def broker_avail(self, fresh=False):
+        """LIVE: Angel account me abhi sach me kitna paisa trade ke liye bacha hai (rmsLimit 'net'). 15 sec cache."""
+        if self.mode != "LIVE":
+            return None
+        c = getattr(self, "_bavail", None)
+        if c and not fresh and time.time() - c[0] < 15:
+            return c[1]
+        r = self.call("rmsLimit")
+        try:
+            d = (r or {}).get("data") or {}
+            v = float(d.get("net") if d.get("net") not in (None, "") else d.get("availablecash"))
+        except Exception:
+            return c[1] if c else None
+        self._bavail = (time.time(), v)
+        return v
+
     def usable(self):
-        """Khata: shuru ka fund + aaj ka realised NET (ghata ghatega, munafa judega) - khule trade me laga paisa."""
-        return max(0.0, self.st["cap"] + self.st["realized"] - self.locked())
+        """Khata: shuru ka fund + aaj ka realised NET - khule trade me laga paisa.
+        LIVE me isse zyada kabhi nahi jo Angel account me sach me bacha hai."""
+        base = max(0.0, self.st["cap"] + self.st["realized"] - self.locked())
+        b = self.broker_avail()
+        return base if b is None else max(0.0, min(base, b))
+
+    def angel_note(self):
+        b = self.broker_avail(fresh=True) if self.mode == "LIVE" else None
+        return "" if b is None else f" | Angel me asli available Rs {b:,.2f}"
 
     def fund_line(self):
         cap, rz, lk = self.st["cap"], self.st["realized"], self.locked()
         tot = cap + rz
         pa = self.bal.get("pnl_account", 0.0)
-        return (f"Trading fund: Rs {cap:,.2f} {rz:+,.2f} = Rs {tot:,.2f} | trade me laga Rs {lk:,.2f} | available Rs {max(0.0, tot - lk):,.2f}\n"
+        return (f"Trading fund (seema): Rs {cap:,.2f} {rz:+,.2f} = Rs {tot:,.2f} | trade me laga Rs {lk:,.2f} | "
+                f"available Rs {self.usable():,.2f}{self.angel_note()}\n"
                 f"Profit account: Rs {pa:+,.2f} (kal tak) {rz:+,.2f} (aaj) = Rs {pa + rz:+,.2f}")
 
     def load_bal(self):
@@ -571,9 +595,10 @@ class Bot:
                 f"NET        {'+' if net >= 0 else '-'} ₹{abs(net):,.2f}\n"
                 f"━━━━━━━━━━━━━━━━━━━━━━\n"
                 f"Aaj        {len(c)} trade · NET {'+' if self.st['realized'] >= 0 else '-'} ₹{abs(self.st['realized']):,.2f}\n"
-                f"Fund       ₹{self.st['cap']:,.0f} {'+' if self.st['realized'] >= 0 else '-'} {abs(self.st['realized']):,.2f} = ₹{fund_now:,.2f}\n"
+                f"Fund seema ₹{self.st['cap']:,.0f} {'+' if self.st['realized'] >= 0 else '-'} {abs(self.st['realized']):,.2f} = ₹{fund_now:,.2f}\n"
                 f"Open trade {len(self.st['positions'])} · laga ₹{lk:,.2f}\n"
-                f"Available  ₹{max(0.0, fund_now - lk):,.2f}\n"
+                + (f"Angel asli ₹{self.broker_avail(fresh=True) or 0:,.2f}  (trade isi se)\n" if self.mode == "LIVE" else
+                   f"Available  ₹{max(0.0, fund_now - lk):,.2f}\n") +
                 f"━━━━━━━━━━━━━━━━━━━━━━\n"
                 f"Profit A/c {'+' if pa_tot >= 0 else '-'} ₹{abs(pa_tot):,.2f}  (kal tak {self.bal.get('pnl_account', 0):+,.2f})"
                 f"</pre>")
