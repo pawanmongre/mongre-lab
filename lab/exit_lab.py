@@ -14,6 +14,7 @@ TXN = {"NFO": 0.000355299, "BFO": 0.000325}; IPFT = {"NFO": 1e-9, "BFO": 0.0}
 CAP, SLP, BUF, CHASE = 50000.0, 0.18, 0.5, 5.0
 WIN = [os.getenv("WIN_A", "09:20"), os.getenv("WIN_B", "15:10")]
 ONLY = os.getenv("ONLY", "")
+FILTER = None   # research: f(day, market, end, "CE"/"PE") -> bool
 
 
 def chg(seg, side, v):
@@ -162,7 +163,7 @@ def simulate(by, mode, lf=True):
                 k, prev = c5[j], c5[j - 1]["c"]; end = add(k["t"], 5)
                 if not (WIN[0] <= end <= WIN[1]): continue
                 for trig, tgt in LEVELS:
-                    if k["c"] > trig and prev <= trig and k["c"] < tgt and end in idx:
+                    if k["c"] > trig and prev <= trig and k["c"] < tgt and end in idx and (FILTER is None or FILTER(d, m, end, s[-2:])):
                         sig.append((end, s, m, trig, tgt, k["c"], idx[end]))
         sig.sort()
         realized, openp, busy, tr = 0.0, [], {}, []
