@@ -300,6 +300,9 @@ def events_jpg(results, when):
 
 
 def send_updates(results):
+    # 5m update Telegram par tabhi jab repo variable TRACKER_5M_TG=1 ho (data har haal me record hota rehta hai)
+    if os.getenv("TRACKER_5M_TG", "0") != "1":
+        return
     evs = [e for r in results for e in r["events"]]
     if not evs:
         return
@@ -703,7 +706,8 @@ def main():
             if today not in st.get("backfilled", []) and not st.get("backfilled"):
                 try:
                     k = backfill(st)
-                    tg(f"🗂 LEVEL TRACKER: chalu contracts ka pichhla data jod diya — {k} signal record hue.")
+                    if os.getenv("TRACKER_5M_TG", "0") == "1":
+                        tg(f"🗂 LEVEL TRACKER: chalu contracts ka pichhla data jod diya — {k} signal record hue.")
                 except Exception:
                     traceback.print_exc()
             if os.getenv("EOD_AUTO_REPORT", "0") == "1":
