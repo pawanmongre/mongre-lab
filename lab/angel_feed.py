@@ -60,6 +60,7 @@ class Feed:
         self.rx_ext = {}         # ext -> aakhri receive time
         self.ex_hi = {}          # ext -> sabse aage ka (sudhara hua) exchange time
         self.spot, self.spot_t = {}, {}
+        self.imin = {m: {} for m in MARKETS}   # market -> {minute_epoch: aakhri bhaav} (din ka ausat = direction filter)
         self.idx = {}            # index key -> market
         self.offs = {"N": [], "B": []}
         self.off = {"N": 0.0, "B": 0.0}
@@ -177,6 +178,8 @@ class Feed:
                 if k in self.idx:
                     m = self.idx[k]
                     self.spot[m] = px; self.spot_t[m] = rx
+                    if ts >= rx - STALE_TS and (9, 15, 0) <= hms(datetime.fromtimestamp(ts, IST)) < (15, 30, 0):
+                        self.imin[m][int(ts // 60 * 60)] = px
                     return
                 if ts < rx - STALE_TS:                    # jodte waqt ka purana bhaav (snapshot) — candle me nahi
                     return
@@ -200,6 +203,42 @@ class Feed:
         except Exception:
             self.log("tick err " + traceback.format_exc()[-200:])
 
+    def day_avg(self, m):
+        """[aaj 09:15 se ab tak ke 1-minute close ka ausat, kitne minute, pehla minute 09:15 se mila?]"""
+        mm = self.imin.get(m) or {}
+        if not mm:
+            return None
+        ks = sorted(mm)
+        d0 = datetime.fromtimestamp(ks[0], IST)
+        return [sum(mm[k] for k in ks) / len(ks), len(ks), (d0.hour, d0.minute) <= (9, 16)]
+
+    def seed_index(self):
+        """Restart ke baad: aaj subah se index ke 1-minute close REST se (2 call, 3 koshish) — ausat poora rahe."""
+        sc = (self.sess or {}).get("sc")
+        if sc is None:
+            return
+        for m in MARKETS:
+            if any((datetime.fromtimestamp(k, IST).hour, datetime.fromtimestamp(k, IST).minute) <= (9, 16) for k in self.imin[m]):
+                continue
+            ex, tok = instruments.index_token(m)
+            n = now()
+            for a in range(3):
+                try:
+                    r = sc.getCandleData({"exchange": ex, "symboltoken": str(tok), "interval": "ONE_MINUTE",
+                                          "fromdate": n.strftime("%Y-%m-%d 09:15"), "todate": n.strftime("%Y-%m-%d %H:%M")})
+                    rows = (r or {}).get("data") or []
+                    if rows:
+                        with self.lock:
+                            for x in rows:
+                                t = datetime.strptime(str(x[0])[:16].replace("T", " "), "%Y-%m-%d %H:%M").replace(tzinfo=IST)
+                                if t + timedelta(minutes=1) <= n:
+                                    self.imin[m].setdefault(int(t.timestamp()), float(x[4]))
+                        self.log(f"{m} index 1m REST se: {len(rows)} minute")
+                        break
+                except Exception as e:
+                    self.log(f"{m} index seed fail {str(e)[:80]}")
+                time.sleep(4 * (a + 1))
+
     # ───────── write ─────────
     def snapshot(self, full=False):
         with self.lock:
@@ -207,6 +246,7 @@ class Feed:
             s = {"at": time.time(), "ok": ok, "name": self.name, "ticks": self.ticks, "reconnects": self.reconnects,
                  "off": dict(self.off), "bad_ts": self.bad_ts, "rx_ext": dict(self.rx_ext), "ex_hi": dict(self.ex_hi),
                  "ltp": dict(self.ltp), "sub": dict(self.sub) if self.connected else {},
+                 "spot_avg": {m: self.day_avg(m) for m in MARKETS},
                  "c": {k: [[b] + v[:4] for b, v in sorted(cc.items())[-8:]] for k, cc in self.cand.items()}}
             day = {k: [[b] + v[:4] for b, v in sorted(cc.items())] for k, cc in self.cand.items()} if full else None
         tmp = os.path.join(self.dir, "state.json.tmp")
@@ -249,6 +289,7 @@ class Feed:
                 return
             if not all(self.spot.get(m) for m in MARKETS):
                 self.rest_spot()
+            threading.Thread(target=self.seed_index, daemon=True).start()
             with self.lock:
                 cur = set(self.sub)
                 allk = dict(self.known)

@@ -56,6 +56,9 @@ REST_AFTER = 20         # feed na ho to REST candle candle-band ke itne sec baad
 PRE_MARGIN = float(os.getenv("MONGRE_PRE_MARGIN", "4.0"))   # namoone aur asli close me farq ki gunjaish (point)
 DATA_GAP = {"getCandleData": 0.75, "getMarketData": 0.35, "ltpData": 0.35}   # har account par faasla (Angel: candle 3/sec, LTP 10/sec)
 # Der se pakda signal: LTP agle level ke andar (trigger se MAX_CHASE tak) ho to us level par entry. PAPER me chalu; LIVE sirf MONGRE_LEVEL_JUMP_LIVE=1 par
+# DIRECTION FILTER: CE sirf jab index din ke ausat (09:15 se 1-min close ka ausat) ke UPAR, PE sirf jab NEECHE.
+# 11 din, 997 signal: disha ke saath target 86.1% (671), ulti disha 77.0% (326). Data na ho to entry nahi.
+DIR_FILTER = os.getenv("MONGRE_DIR_FILTER", "1") == "1"
 JUMP_PAPER = os.getenv("MONGRE_LEVEL_JUMP", "1") == "1"
 JUMP_LIVE = os.getenv("MONGRE_LEVEL_JUMP_LIVE", "0") == "1"
 MAX_CHASE = float(os.getenv("MONGRE_MAX_CHASE", "5.0"))   # candle close se itne point se zyada upar ho to entry nahi
@@ -653,6 +656,20 @@ class Bot:
                 why += f" | LTP ab {j[0]}->{j[1]} level me — LIVE me level-badal entry band (sirf PAPER)"
             self.tg(f"⏭ [{self.mode}] SIGNAL CHHODA (der ho gayi): {o['m']} {int(o['k'])} {o['cp']} {trig}->{tgt} | {why}")
             return
+        if DIR_FILTER:
+            f = self.feed() or {}
+            sa = (f.get("spot_avg") or {}).get(o["m"])
+            sp = ((f.get("ltp") or {}).get(f"{FEXT['NSE' if o['m'] == 'NIFTY' else 'BSE']}:{'99926000' if o['m'] == 'NIFTY' else '99919000'}") or [None])[0]
+            if not sa or not sa[2] or sp is None:
+                self.tg(f"⏭ [{self.mode}] SIGNAL CHHODA (disha ka data nahi): {o['m']} {int(o['k'])} {o['cp']} {trig}->{tgt} | index ka din-ausat abhi pakka nahi")
+                self.st["seen"].append(f"DIR|{o['t']}|{trig}")
+                return
+            up = sp > sa[0]
+            if (o["cp"] == "CE") != up:
+                self.tg(f"⏭ [{self.mode}] SIGNAL CHHODA (disha ulti): {o['m']} {int(o['k'])} {o['cp']} {trig}->{tgt} | "
+                        f"{o['m']} {sp:.2f} din ke ausat {sa[0]:.2f} ke {'upar' if up else 'neeche'} — {'sirf CE' if up else 'sirf PE'}")
+                self.st["seen"].append(f"DIR|{o['t']}|{trig}")
+                return
         if ltp is not None and ltp < trig:
             self.tg(f"⏭ [{self.mode}] SIGNAL CHHODA (level toota): {o['m']} {int(o['k'])} {o['cp']} {trig}->{tgt} | "
                     f"candle close {close_px:.2f} tha, par LTP {ltp:.2f} ab trigger {trig} ke neeche")
