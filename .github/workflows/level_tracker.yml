@@ -44,7 +44,7 @@ jobs:
           restore-keys: lab-store-
 
       - name: Tailscale — laptop proxy tak private raasta (sirf LIVE me)
-        if: vars.MONGRE_LEVEL_MODE == 'LIVE'
+        if: false   # LIVE band (28-Dec) — laptop proxy ki zaroorat nahi
         uses: tailscale/github-action@v3
         with:
           authkey: ${{ secrets.TS_AUTHKEY }}
@@ -88,7 +88,8 @@ jobs:
           CHARGE_PER_ORDER:   "37"
           # ---- TRADER (Niyam A) ----
           # LIVE/PAPER repo VARIABLE se (Settings > Secrets and variables > Actions > Variables) — code badle bina
-          MONGRE_LEVEL_MODE:    ${{ vars.MONGRE_LEVEL_MODE || 'PAPER' }}
+          # 28-Dec: LIVE band — jab tak P85 ke 30 PAPER trade me 84%+ jeet aur NET plus na ho (aur Pawan manzoori na de)
+          MONGRE_LEVEL_MODE:    "PAPER"
           MONGRE_LEVEL_CONFIRM: ${{ vars.MONGRE_LEVEL_CONFIRM }}
           MONGRE_LEVEL_CAP:     "50000"
           MONGRE_DIR_FILTER: ${{ vars.MONGRE_DIR_FILTER || '1' }}   # CE sirf index din-ausat ke upar, PE sirf neeche (0 = band)
