@@ -49,6 +49,7 @@ class Feed:
         self.sub = {}            # tok -> since (is jode me kab se)
         self.ext = {}            # tok -> exchangeType
         self.spot = {}           # market -> index LTP
+        self.spot_t = {}         # market -> kab aaya
         self.idx = {}            # index token -> market
         self.last_tick = 0.0
         self.ticks = 0
@@ -143,6 +144,7 @@ class Feed:
                     self.ltp[tok] = [px, ts, rx]
                 if tok in self.idx:
                     self.spot[self.idx[tok]] = px
+                    self.spot_t[self.idx[tok]] = rx
                     return
                 if ts < rx - STALE_TS:                    # jodte waqt ka purana bhaav (snapshot) — candle me nahi
                     return
@@ -276,6 +278,13 @@ class Feed:
                         pass
                 if self.connected and time.time() - last_chain > 60:
                     last_chain = time.time()
+                    stale = [m for m in MARKETS if time.time() - self.spot_t.get(m, 0) > 120]
+                    if stale and live:
+                        for m in stale:
+                            self.spot.pop(m, None)
+                        self.rest_spot()                       # stream me index nahi aa raha — REST se (2 min me 1 call)
+                        for m in stale:
+                            self.spot_t[m] = time.time()
                     with self.lock:
                         cur = set(self.sub)
                     new = {t: e for t, e in self.want_tokens().items() if t not in cur}
@@ -294,19 +303,25 @@ class Feed:
                 return
         threading.Thread(target=self.writer, daemon=True).start()
         threading.Thread(target=self.watchdog, daemon=True).start()
-        fails = 0
+        fails, quick, logins = 0, 0, 0
         while hms(now()) < CLOSE_T and time.time() - t0 < budget:
+            c0, tk0 = time.time(), self.ticks
             try:
                 if self.sess is None or fails >= 3:
-                    self.login(); fails = 0
+                    if logins >= 6:                              # bahut login = Angel block ka khatra — ruk jao
+                        self.log("6 baar login ho chuka — feed band (dusra feed / REST chalega)"); break
+                    self.login(); fails = 0; logins += 1
                 self.run_once()
-                fails = 0 if self.ticks else fails + 1
+                fails = 0 if self.ticks > tk0 else fails + 1
             except Exception as e:
                 fails += 1
                 self.log(f"jod fail ({fails}) {str(e)[:150]}")
             self.connected = False
             self.reconnects += 1
-            time.sleep(min(30, 3 * max(1, fails)))
+            quick = quick + 1 if time.time() - c0 < 90 else 0   # 90 sec se kam chala jod = jaldi toota
+            wait = min(120, 5 * 2 ** min(quick, 5)) if quick else 5
+            self.log(f"jod toota (chala {time.time() - c0:.0f}s) — {wait:.0f}s baad dobara")
+            time.sleep(wait)
         self.snapshot(full=True)
         self.log("feed band (market khatam / budget)")
 
