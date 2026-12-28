@@ -375,8 +375,12 @@ class Bot:
         cap, rz, lk = self.st["cap"], self.st["realized"], self.locked()
         tot = cap + rz
         pa = self.bal.get("pnl_account", 0.0)
-        return (f"Trading fund (seema): Rs {cap:,.2f} {rz:+,.2f} = Rs {tot:,.2f} | trade me laga Rs {lk:,.2f} | "
-                f"available Rs {self.usable():,.2f}{self.angel_note()}\n"
+        if self.mode == "LIVE":
+            b = self.broker_avail(fresh=True)
+            return (f"Angel account (asli): available Rs {b if b is not None else 0:,.2f} | trade me laga Rs {lk:,.2f} | aaj NET Rs {rz:+,.2f}\n"
+                    f"LIVE profit account: Rs {pa:+,.2f} (kal tak) {rz:+,.2f} (aaj) = Rs {pa + rz:+,.2f}")
+        return (f"Trading fund: Rs {cap:,.2f} {rz:+,.2f} = Rs {tot:,.2f} | trade me laga Rs {lk:,.2f} | "
+                f"available Rs {self.usable():,.2f}\n"
                 f"Profit account: Rs {pa:+,.2f} (kal tak) {rz:+,.2f} (aaj) = Rs {pa + rz:+,.2f}")
 
     def load_bal(self):
@@ -614,7 +618,7 @@ class Bot:
             elif ltp <= p["sl"]:
                 exit_px = min(p["sl"], ltp)      # PAPER: trigger ya us waqt ka LTP, jo kam ho
             if exit_px is not None:
-                self.close(p, exit_px, "TRAIL" if p["hit"] else "SL")
+                self.close(p, exit_px, p.get("exit_why") or ("TRAIL" if p["hit"] else "SL"))
         self.save()
 
     def close(self, p, px, why):
@@ -644,9 +648,10 @@ class Bot:
                 f"NET        {'+' if net >= 0 else '-'} ₹{abs(net):,.2f}\n"
                 f"━━━━━━━━━━━━━━━━━━━━━━\n"
                 f"Aaj        {len(c)} trade · NET {'+' if self.st['realized'] >= 0 else '-'} ₹{abs(self.st['realized']):,.2f}\n"
-                f"Fund seema ₹{self.st['cap']:,.0f} {'+' if self.st['realized'] >= 0 else '-'} {abs(self.st['realized']):,.2f} = ₹{fund_now:,.2f}\n"
-                f"Open trade {len(self.st['positions'])} · laga ₹{lk:,.2f}\n"
-                + (f"Angel asli ₹{self.broker_avail(fresh=True) or 0:,.2f}  (trade isi se)\n" if self.mode == "LIVE" else
+                + (f"Angel avl  ₹{self.broker_avail(fresh=True) or 0:,.2f}  (asli account)\n"
+                   f"Open trade {len(self.st['positions'])} · laga ₹{lk:,.2f}\n" if self.mode == "LIVE" else
+                   f"Fund       ₹{self.st['cap']:,.0f} {'+' if self.st['realized'] >= 0 else '-'} {abs(self.st['realized']):,.2f} = ₹{fund_now:,.2f}\n"
+                   f"Open trade {len(self.st['positions'])} · laga ₹{lk:,.2f}\n"
                    f"Available  ₹{max(0.0, fund_now - lk):,.2f}\n") +
                 f"━━━━━━━━━━━━━━━━━━━━━━\n"
                 f"Profit A/c {'+' if pa_tot >= 0 else '-'} ₹{abs(pa_tot):,.2f}  (kal tak {self.bal.get('pnl_account', 0):+,.2f})"
@@ -729,6 +734,7 @@ class Bot:
             else:
                 self.tg(f"⚠⚠ {why} EXIT NAHI BHARA {p['o']['s']} — TURANT APP SE BECHIYE")
                 p["sl_oid"] = oid
+                p["exit_why"] = why            # baad me bhare to card par asli wajah (jaise LEVEL FAIL) aaye, "SL" nahi
                 return
         self.close(p, ltp, why)
 
@@ -863,7 +869,7 @@ class Bot:
         self.st["started"] = True; self.save()
         if not self.st.get("start_msg"):
             self.st["start_msg"] = True; self.save()
-            self.tg(f"▶ MONGRE LEVEL [{self.mode}] shuru | aaj ka trading fund Rs {self.st['cap']:,.2f} | Profit account Rs {self.bal['pnl_account']:+,.2f} ({len(self.bal['days'])} din"
+            self.tg(f"▶ MONGRE LEVEL [{self.mode}] shuru | " + (f"Angel account available Rs {self.broker_avail(fresh=True) or 0:,.2f} (asli, max seema Rs {self.st['cap']:,.0f})" if self.mode == "LIVE" else f"aaj ka trading fund Rs {self.st['cap']:,.2f}") + f" | Profit account Rs {self.bal['pnl_account']:+,.2f} ({len(self.bal['days'])} din"
                 f"{', Angel free cash ' + format(self.broker_cash() or 0, ',.2f') if self.mode == 'LIVE' else ''})\n"
                 f"Niyam: har level pehle 2 lot, fund kam to 1 lot | SL {SL_PCT * 100:.0f}% | 15m close level ke neeche = exit | target ke baad 1pt trail | 15:20 sab band")
         last5 = None
