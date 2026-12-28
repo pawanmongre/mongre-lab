@@ -11,7 +11,7 @@ Angel accounts ka smart bantwara (rate limit se bachaav).
 import threading
 import time
 
-GAP = {"getCandleData": 0.75, "getMarketData": 0.35, "ltpData": 0.35}
+GAP = {"getCandleData": 1.0, "getMarketData": 0.35, "ltpData": 0.35}
 
 
 def is_rate(e):

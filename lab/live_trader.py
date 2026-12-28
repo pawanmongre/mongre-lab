@@ -47,8 +47,9 @@ MIN_LOTS = 1
 SL_PCT = float(os.getenv("MONGRE_SL_PCT", "0.18"))   # entry se 18% neeche
 TRAIL = 1.0
 ENTRY_BUF = 0.50        # LIMIT BUY = LTP + 0.50 (bharne ke liye)
-SHARE_WAIT = int(os.getenv("MONGRE_SHARE_WAIT", "60"))  # candle band hone ke baad tracker (data hub) ka max intezaar (sec), phir khud fetch
+SHARE_WAIT = int(os.getenv("MONGRE_SHARE_WAIT", "30"))  # candle band hone ke baad tracker (data hub) ka max intezaar (sec), phir khud fetch
 DATA_FNS = ("getCandleData", "getMarketData", "ltpData")
+PRE_MARGIN = float(os.getenv("MONGRE_PRE_MARGIN", "4.0"))   # namoone aur asli close me farq ki gunjaish (point)
 DATA_GAP = {"getCandleData": 0.75, "getMarketData": 0.35, "ltpData": 0.35}   # har account par faasla (Angel: candle 3/sec, LTP 10/sec)
 # Der se pakda signal: LTP agle level ke andar (trigger se MAX_CHASE tak) ho to us level par entry. PAPER me chalu; LIVE sirf MONGRE_LEVEL_JUMP_LIVE=1 par
 JUMP_PAPER = os.getenv("MONGRE_LEVEL_JUMP", "1") == "1"
@@ -138,6 +139,8 @@ class Bot:
         self.chain = {}            # market -> list of option dicts
         self.chain_at = 0
         self.last_candle_check = None
+        self.pre_hist = {}         # candle band hone se pehle ke LTP namoone {boundary_ts: {token: ltp}}
+        self._pre_for = None
 
     # ───────── basics ─────────
     def tg(self, text):
@@ -384,15 +387,21 @@ class Bot:
                     return None
                 time.sleep(0.5)
             self._direct = getattr(self, "_direct", 0) + 1
-        p = {"exchange": o["seg"], "symboltoken": o["t"], "interval": "FIVE_MINUTE",
-             "fromdate": n.strftime("%Y-%m-%d 09:15"), "todate": n.strftime("%Y-%m-%d %H:%M")}
-        r = self.call("getCandleData", p)
-        rows = (r or {}).get("data") or []
         out = []
-        for x in rows:
-            t = datetime.strptime(str(x[0])[:16].replace("T", " "), "%Y-%m-%d %H:%M").replace(tzinfo=IST)
-            if t + timedelta(minutes=5) <= n - timedelta(seconds=3):
-                out.append({"t": t, "o": float(x[1]), "h": float(x[2]), "l": float(x[3]), "c": float(x[4])})
+        for att in range(6):
+            n = now()
+            p = {"exchange": o["seg"], "symboltoken": o["t"], "interval": "FIVE_MINUTE",
+                 "fromdate": n.strftime("%Y-%m-%d 09:15"), "todate": n.strftime("%Y-%m-%d %H:%M")}
+            r = self.call("getCandleData", p)
+            rows = (r or {}).get("data") or []
+            out = []
+            for x in rows:
+                t = datetime.strptime(str(x[0])[:16].replace("T", " "), "%Y-%m-%d %H:%M").replace(tzinfo=IST)
+                if t + timedelta(minutes=5) <= n - timedelta(seconds=3):
+                    out.append({"t": t, "o": float(x[1]), "h": float(x[2]), "l": float(x[3]), "c": float(x[4])})
+            if r is None or any(k["t"] == want for k in out):
+                break
+            time.sleep(3)                     # Angel ne abhi band hui candle nahi di — 3 sec baad dobara
         return out
 
     # ───────── fund ─────────
@@ -837,11 +846,23 @@ class Bot:
         self.load_chain()
         allo = [o for m in self.chain for o in self.chain[m]]
         lt = self.ltps(allo)
-        # sirf wahi option jinka LTP kisi level ke paas (trigger-15 se target ke neeche) — scan tez, entry jaldi
-        cand = [o for o in allo if BAND[0] <= lt.get(o["t"], -1) <= BAND[1]
-                and any(tr <= lt[o["t"]] < tg for tr, tg in LEVELS)]
         n = now()
         want = n.replace(second=0, microsecond=0, minute=n.minute - n.minute % 5) - timedelta(minutes=5)
+        close_ts = int((want + timedelta(minutes=5)).timestamp())
+        pre, prv = self.pre_hist.get(close_ts), self.pre_hist.get(close_ts - 300)
+        M = PRE_MARGIN
+
+        def maybe(o):
+            t = o["t"]
+            c = (pre or {}).get(t, lt.get(t))
+            if c is None:
+                return False
+            if prv and t in prv:      # pichhli candle ka close (namoona) trigger ke paas/neeche, ab upar -> CROSS mumkin
+                p0 = prv[t]
+                return any(c > tr - M and p0 <= tr + M and c < tg + M for tr, tg in LEVELS)
+            return BAND[0] <= c <= BAND[1] and any(tr - M <= c < tg + M for tr, tg in LEVELS)
+        cand = [o for o in allo if maybe(o)]
+        self._pre_note = f"namoona {'haan' if pre else 'nahi'}/{'haan' if prv else 'nahi'}"
         pending = list(cand)
         idle = 0
         while pending:
@@ -862,7 +883,21 @@ class Bot:
                 else:
                     time.sleep(0.5)
         self.save()
-        log(f"SCAN {want + timedelta(minutes=5):%H:%M} cand {len(cand)} | {time.time() - t0:.1f}s | khud laaye {self._direct} | API {self.api_stats()}")
+        log(f"SCAN {want + timedelta(minutes=5):%H:%M} cand {len(cand)}/{len(allo)} ({self._pre_note}) | {time.time() - t0:.1f}s | khud laaye {self._direct} | API {self.api_stats()}")
+
+    def pre_sample(self, nb):
+        """5m candle band hone se theek pehle sab option ka LTP (2 call) — candle close ka andaza.
+        Isse sirf wahi option chune jaate hain jinme level cross mumkin hai (candle call 80-90% kam)."""
+        try:
+            self.load_chain()
+            allo = [o for m in self.chain for o in self.chain[m]]
+            got = self.ltps(allo)
+            if got:
+                self.pre_hist[int(nb.timestamp())] = got
+                for k in sorted(self.pre_hist)[:-3]:
+                    self.pre_hist.pop(k, None)
+        except Exception:
+            log(traceback.format_exc())
 
     def eval_signal(self, o, cs, n, lt):
         if len(cs) < 1:
@@ -991,7 +1026,11 @@ class Bot:
                 self.st["done"] = True; self.save()
                 break
             slot = (n.hour * 60 + n.minute) // 5
-            if ENTRY_FROM <= hm < ENTRY_TILL and n.second >= 25 and slot != last5:
+            nb = n.replace(second=0, microsecond=0, minute=n.minute - n.minute % 5) + timedelta(minutes=5)
+            if ENTRY_FROM <= hm < ENTRY_TILL and 0 < (nb - n).total_seconds() <= 6 and self._pre_for != nb:
+                self._pre_for = nb
+                self.pre_sample(nb)
+            if ENTRY_FROM <= hm < ENTRY_TILL and n.second >= 20 and slot != last5:
                 last5 = slot
                 try:
                     self.check_signals()

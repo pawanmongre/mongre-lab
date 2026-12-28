@@ -75,10 +75,10 @@ jobs:
           #   MAIN (ANGEL)  : sirf LIVE order / order book / position / fund  (laptop proxy IP se)
           #   RO_1 + RO_2   : DATA HUB (level tracker) — sab option ki 5m candle, dono saath; ek ruke to dusra
           #   RO_3 (+RO_4)  : LIVE trader ka LTP (laptop IP se)
-          #   RO_4 (+RO_3)  : PAPER trader ka LTP
+          #   RO_4 (+RO_2)  : PAPER trader ka LTP (RO_3 LIVE ke liye khaali)
           ANGEL_PROFILES: "ANGEL_RO_1,ANGEL_RO_2"
           TRACKER_POOL: "ANGEL_RO_1,ANGEL_RO_2"
-          MONGRE_TRADER_PROFILES: "ANGEL_RO_4,ANGEL_RO_3"
+          MONGRE_TRADER_PROFILES: "ANGEL_RO_4,ANGEL_RO_2"
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID:   ${{ secrets.TELEGRAM_CHAT_ID }}
           JOB_BUDGET_S:       "20400"
@@ -100,10 +100,10 @@ jobs:
             MONGRE_DATA_PROFILES="ANGEL_RO_3,ANGEL_RO_4" JOB_BUDGET_S=20200 python lab/live_trader.py > /dev/null 2>&1 &
             TL=$!
             sleep 8   # dono trader ek saath login na karein (Angel login limit)
-            MONGRE_LEVEL_MODE=PAPER MONGRE_LEVEL_CONFIRM= ANGEL_PROXY= MONGRE_DATA_PROFILES="ANGEL_RO_4,ANGEL_RO_3" JOB_BUDGET_S=20200 python lab/live_trader.py > /dev/null 2>&1 &
+            MONGRE_LEVEL_MODE=PAPER MONGRE_LEVEL_CONFIRM= ANGEL_PROXY= MONGRE_DATA_PROFILES="ANGEL_RO_4,ANGEL_RO_2" MONGRE_TRADER_PROFILES="ANGEL_RO_4,ANGEL_RO_2" JOB_BUDGET_S=20200 python lab/live_trader.py > /dev/null 2>&1 &
             TP=$!
           else
-            MONGRE_DATA_PROFILES="ANGEL_RO_4,ANGEL_RO_3" JOB_BUDGET_S=20200 python lab/live_trader.py > /dev/null 2>&1 &
+            MONGRE_DATA_PROFILES="ANGEL_RO_4,ANGEL_RO_2" JOB_BUDGET_S=20200 python lab/live_trader.py > /dev/null 2>&1 &
             TP=$!; TL=$TP
           fi
           python lab/level_tracker.py
