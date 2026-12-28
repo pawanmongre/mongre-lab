@@ -47,7 +47,7 @@ MIN_LOTS = 1
 SL_PCT = float(os.getenv("MONGRE_SL_PCT", "0.18"))   # entry se 18% neeche
 TRAIL = 1.0
 ENTRY_BUF = 0.50        # LIMIT BUY = LTP + 0.50 (bharne ke liye)
-SHARE_WAIT = int(os.getenv("MONGRE_SHARE_WAIT", "120"))  # candle band hone ke baad tracker (data hub) ka max intezaar (sec), phir khud fetch
+SHARE_WAIT = int(os.getenv("MONGRE_SHARE_WAIT", "60"))  # candle band hone ke baad tracker (data hub) ka max intezaar (sec), phir khud fetch
 DATA_FNS = ("getCandleData", "getMarketData", "ltpData")
 DATA_GAP = {"getCandleData": 0.75, "getMarketData": 0.35, "ltpData": 0.35}   # har account par faasla (Angel: candle 3/sec, LTP 10/sec)
 # Der se pakda signal: LTP agle level ke andar (trigger se MAX_CHASE tak) ho to us level par entry. PAPER me chalu; LIVE sirf MONGRE_LEVEL_JUMP_LIVE=1 par

@@ -122,6 +122,7 @@ def sc():
 # ── DATA HUB: candle ka kaam do account (TRACKER_POOL) me bata — dono saath chalte, ek ruke to dusra le leta ──
 _POOL = {"p": None}
 HUB = os.path.join(CCACHE, "_hub.json")
+STATS = {"late": 0}
 
 
 def pool():
@@ -146,11 +147,13 @@ def _rows(data):
              "l": float(x[3]), "c": float(x[4])} for x in (data or [])]
 
 
-def fetch_parallel(jobs, deadline):
+def fetch_parallel(jobs, deadline, want_s=None):
     """jobs: [(o, seg, day0, n)] (trader wale pehle). Har account ka ek worker; rate-limit par wo account thanda,
-    kaam wapas line me — dusra account utha leta. Har option ki candle milte hi trader ke liye share."""
+    kaam wapas line me — dusra account utha leta. Har option ki candle milte hi trader ke liye share.
+    want_s: abhi band hui candle ("YYYY-MM-DD HH:MM"). Angel ne wo abhi tak na di ho to 3 sec baad dobara maango."""
     P = pool()
-    q, lock, got, tries = deque(jobs), threading.Lock(), {}, {}
+    q, lock, got, tries = deque([(j, 0.0) for j in jobs]), threading.Lock(), {}, {}
+    STATS["late"] = 0
 
     def worker(a):
         while time.time() < deadline:
@@ -163,17 +166,30 @@ def fetch_parallel(jobs, deadline):
             with lock:
                 if not q:
                     return
-                job = q.popleft()
+                job, nb = q.popleft()
+                if nb > t:                                      # abhi dobara maangne ka samay nahi
+                    q.append((job, nb))
+                    job = None
+            if job is None:
+                time.sleep(0.2); continue
             o, seg, day0, n = job
-            p = {"exchange": seg, "symboltoken": str(o["t"]), "interval": "FIVE_MINUTE",
-                 "fromdate": day0.strftime("%Y-%m-%d %H:%M"), "todate": n.strftime("%Y-%m-%d %H:%M")}
+            k = str(o["t"])
+            p = {"exchange": seg, "symboltoken": k, "interval": "FIVE_MINUTE",
+                 "fromdate": day0.strftime("%Y-%m-%d %H:%M"), "todate": now().strftime("%Y-%m-%d %H:%M")}
             try:
                 r = P.call_on(a, "getCandleData", p)
                 if r and r.get("status"):
                     rows = _rows(r.get("data"))
                     share_candles(o["t"], rows)
-                    got[str(o["t"])] = rows
+                    got[k] = rows
                     a.ok()
+                    if want_s and not any(x["t"] == want_s for x in rows):
+                        tries[k] = tries.get(k, 0) + 1          # Angel ne taazi candle abhi nahi di
+                        if tries[k] < 8:
+                            with lock:
+                                q.append((job, time.time() + 3.0))
+                        else:
+                            STATS["late"] += 1
                     continue
                 msg = str((r or {}).get("message", "")) or "khaali jawab"
                 if angel_pool.is_token(msg):
@@ -185,10 +201,10 @@ def fetch_parallel(jobs, deadline):
                 else:
                     a.errs += 1
                     print(f"[hub] {a.name} candle err {str(e)[:100]}", flush=True)
-                k = str(o["t"]); tries[k] = tries.get(k, 0) + 1
-                if tries[k] < 5:
+                tries[k] = tries.get(k, 0) + 1
+                if tries[k] < 8:
                     with lock:
-                        q.appendleft(job)
+                        q.appendleft((job, 0.0))
 
     th = [threading.Thread(target=worker, args=(a,), daemon=True) for a in P.accts]
     for x in th:
@@ -237,7 +253,8 @@ def hub_scan(st, close_ts):
             for g in grp:
                 if i < len(g):
                     jobs.append(g[i])
-    got = fetch_parallel(jobs, time.time() + 150) if jobs else {}
+    want_s = datetime.fromtimestamp(close_ts - 300, IST).strftime("%Y-%m-%d %H:%M")
+    got = fetch_parallel(jobs, time.time() + 90, want_s) if jobs else {}
     t1 = time.time()
     hub_beat(close_ts, True)
     res = []
@@ -248,7 +265,7 @@ def hub_scan(st, close_ts):
                 res.append(r)
         except Exception:
             traceback.print_exc()
-    print(f"[hub] candle {len(got)}/{len(jobs)} in {t1 - t0:.1f}s | {pool().stats()}", flush=True)
+    print(f"[hub] candle {len(got)}/{len(jobs)} in {t1 - t0:.1f}s | taazi na mili {STATS['late']} | {pool().stats()}", flush=True)
     return res
 
 
