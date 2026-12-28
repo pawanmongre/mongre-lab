@@ -154,6 +154,9 @@ def fetch_parallel(jobs, deadline):
 
     def worker(a):
         while time.time() < deadline:
+            with lock:
+                if not q:
+                    return                                      # kaam khatam — thanda ho to bhi ruko mat
             t = time.time()
             if a.cool_until > t and any(b.cool_until <= t for b in P.accts if b is not a):
                 time.sleep(0.3); continue                       # ye thanda — kaam dusre ko lene do
