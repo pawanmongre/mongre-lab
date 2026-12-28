@@ -380,8 +380,9 @@ class Bot:
                     return got
                 h = self.hub()
                 alive = time.time() - h.get("at", 0) < 420
-                done = h.get("close", 0) >= close_ts and h.get("done")
-                if not alive or done or time.time() > close_ts + SHARE_WAIT:
+                started = h.get("close", 0) >= close_ts          # hub ne is candle ka kaam shuru kiya?
+                done = started and h.get("done")
+                if not alive or not started or done or time.time() > close_ts + SHARE_WAIT:
                     break                                   # hub se nahi milegi — khud laao
                 if not wait:
                     return None

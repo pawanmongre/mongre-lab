@@ -834,7 +834,7 @@ def main():
         if wd < 5 and (9, 15) <= hm < (15, 31):
             # agli 5m candle close + 20 sec tak ruko
             nxt = n.replace(second=0, microsecond=0) + timedelta(minutes=5 - n.minute % 5)
-            wait = (nxt - n).total_seconds() + 15     # candle band + 15s (Angel candle taiyar), trader +25s par padhta hai
+            wait = (nxt - n).total_seconds() + 45     # trader (+20s) pehle apni candle le le; tracker sirf record ke liye, baad me
             if time.time() - T0 + wait > JOB_BUDGET_S:
                 break
             listen(wait)
