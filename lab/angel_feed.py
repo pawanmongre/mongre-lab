@@ -333,5 +333,6 @@ if __name__ == "__main__":
     ap.add_argument("--budget", type=int, default=int(os.getenv("JOB_BUDGET_S", "20200")))
     a = ap.parse_args()
     logging.disable(logging.CRITICAL)
+    os.makedirs(os.path.join(ROOT, "live"), exist_ok=True)
     os.chdir(os.path.join(ROOT, "live"))                    # library ka logs/ folder yahin bane (repo me nahi)
     Feed(a.profile, a.name).run(a.budget)

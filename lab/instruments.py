@@ -18,7 +18,12 @@ FALLBACK_INDEX = {"NIFTY": ("NSE", "99926000"), "SENSEX": ("BSE", "99919000"),
 def load(force=False):
     today = datetime.now(IST).strftime("%Y-%m-%d")
     if not force and os.path.exists(CACHE):
-        c = json.load(open(CACHE))
+        c = {}
+        for _ in range(3):                    # dusra process isi waqt likh raha ho to dobara padho
+            try:
+                c = json.load(open(CACHE)); break
+            except Exception:
+                import time as _t; _t.sleep(1)
         if c.get("date") == today:
             return c
     try:
@@ -44,7 +49,8 @@ def load(force=False):
         idx.setdefault(k, v)
     c = {"date": today, "index": idx, "options": opts}
     os.makedirs(os.path.dirname(CACHE), exist_ok=True)
-    json.dump(c, open(CACHE, "w"))
+    tmp = f"{CACHE}.{os.getpid()}.tmp"            # poora likh kar hi badlo (adhuri file koi na padhe)
+    json.dump(c, open(tmp, "w")); os.replace(tmp, CACHE)
     print(f"instruments: {len(idx)} index, {len(opts)} NIFTY/SENSEX options")
     return c
 
