@@ -47,7 +47,12 @@ MIN_LOTS = 1
 SL_PCT = float(os.getenv("MONGRE_SL_PCT", "0.18"))   # entry se 18% neeche
 TRAIL = 1.0
 ENTRY_BUF = 0.50        # LIMIT BUY = LTP + 0.50 (bharne ke liye)
-SHARE_WAIT = int(os.getenv("MONGRE_SHARE_WAIT", "45"))   # tracker ki candle ka max intezaar (sec), phir khud fetch
+SHARE_WAIT = int(os.getenv("MONGRE_SHARE_WAIT", "120"))  # candle band hone ke baad tracker (data hub) ka max intezaar (sec), phir khud fetch
+DATA_FNS = ("getCandleData", "getMarketData", "ltpData")
+DATA_GAP = {"getCandleData": 0.75, "getMarketData": 0.35, "ltpData": 0.35}   # har account par faasla (Angel: candle 3/sec, LTP 10/sec)
+# Der se pakda signal: LTP agle level ke andar (trigger se MAX_CHASE tak) ho to us level par entry. PAPER me chalu; LIVE sirf MONGRE_LEVEL_JUMP_LIVE=1 par
+JUMP_PAPER = os.getenv("MONGRE_LEVEL_JUMP", "1") == "1"
+JUMP_LIVE = os.getenv("MONGRE_LEVEL_JUMP_LIVE", "0") == "1"
 MAX_CHASE = float(os.getenv("MONGRE_MAX_CHASE", "5.0"))   # candle close se itne point se zyada upar ho to entry nahi
 SL_LIMIT_GAP = 2.00     # SL-LIMIT: price = trigger - 2.00
 LEVEL_FAIL_15M = os.getenv("MONGRE_LEVEL_FAIL", "1") == "1"   # 15m close trigger ke neeche -> exit
@@ -192,10 +197,9 @@ class Bot:
                 sc = SmartConnect(api_key=k["API_KEY"])
                 r = sc.generateSession(k["CLIENT_CODE"], k["PASSWORD"], pyotp.TOTP(k["TOTP_SECRET"]).now())
                 if r and r.get("status"):
-                    self.sc = sc; self.profile = pf
+                    self.sc = sc; self.profile = pf; sc._mname = pf
                     log(f"Angel login ok ({pf})")
-                    if self.mode == "LIVE":
-                        self.login_data()
+                    self.login_data()            # data: mukhya account + backup (LIVE me MAIN data ke liye nahi)
                     return
                 err.append(f"{pf}: {str((r or {}).get('message', ''))[:60]}")
             except Exception as e:
@@ -204,53 +208,75 @@ class Bot:
         raise RuntimeError("Angel login fail: " + " | ".join(err or ["koi account secrets nahi"]))
 
     def login_data(self):
-        """LIVE: candle/LTP data RO account se (MAIN ki rate limit sirf order ke liye bache). Na mile to MAIN hi."""
+        """Data (candle/LTP) ke account: pehla MUKHYA, baaki BACKUP. LIVE me MAIN sirf order ke liye.
+        MONGRE_DATA_PROFILES (naya) > MONGRE_LIVE_DATA_PROFILES (purana). PAPER me khud ka login account bhi gina jaata hai."""
         import pyotp
         from SmartApi import SmartConnect
         self.dsc = None
         self.dscs = []
-        for pf in [x.strip() for x in (os.getenv("MONGRE_LIVE_DATA_PROFILES") or "ANGEL_RO_2,ANGEL_RO_4").split(",") if x.strip()]:
+        names = os.getenv("MONGRE_DATA_PROFILES") or os.getenv("MONGRE_LIVE_DATA_PROFILES") or \
+            ("ANGEL_RO_2,ANGEL_RO_4" if self.mode == "LIVE" else "")
+        for pf in [x.strip() for x in names.split(",") if x.strip()]:
+            if self.mode != "LIVE" and pf == getattr(self, "profile", None):
+                self.dscs.append(self.sc); continue            # wahi session dobara login kiye bina
             k = {f: os.getenv(f"{pf}_{f}") for f in ("API_KEY", "CLIENT_CODE", "PASSWORD", "TOTP_SECRET")}
             if not all(k.values()):
                 continue
             try:
+                time.sleep(1.2)                                # Angel login limit 1/sec
                 sc = SmartConnect(api_key=k["API_KEY"])
                 r = sc.generateSession(k["CLIENT_CODE"], k["PASSWORD"], pyotp.TOTP(k["TOTP_SECRET"]).now())
                 if r and r.get("status"):
+                    sc._mname = pf
                     self.dscs.append(sc)
-                    log(f"data login ok ({pf}) — candle/LTP isse, order MAIN se")
+                    log(f"data login ok ({pf}) — {'MUKHYA' if len(self.dscs) == 1 else 'BACKUP'}")
             except Exception as e:
                 log(f"data login {pf} fail {str(e)[:80]}")
+        if self.mode != "LIVE" and self.sc is not None and self.sc not in self.dscs:
+            self.dscs.insert(0, self.sc)
         self.dsc = self.dscs[0] if self.dscs else None
         if not self.dscs:
-            log("data account nahi mila — data bhi MAIN se")
+            log("data account nahi mila — data bhi login wale account se")
 
     def pick(self, fn):
-        """Data call: data accounts me baari-baari + har account par candle call me 0.4s ka faasla (Angel limit 3/sec)."""
-        pool = getattr(self, "dscs", None) or []
-        if fn not in ("getCandleData", "getMarketData", "ltpData"):
+        """Data call: MUKHYA account pehle; wo rate-limit par 'thanda' ho to BACKUP. Har account par har call-type ka faasla."""
+        if fn not in DATA_FNS:
             return self.sc
-        if pool:
-            self._rr = (getattr(self, "_rr", -1) + 1) % len(pool)
-            sc = pool[self._rr]
-        else:
-            sc = self.sc                          # PAPER: ek hi account — par usme bhi 0.4s ka faasla
-        if fn == "getCandleData":
-            last = getattr(sc, "_mongre_last", 0.0)
-            gap = 0.4 - (time.time() - last)
-            if gap > 0:
-                time.sleep(gap)
-            sc._mongre_last = time.time()
+        pool = getattr(self, "dscs", None) or [self.sc]
+        t = time.time()
+        free = [s for s in pool if getattr(s, "_cool", 0) <= t]
+        sc = free[0] if free else min(pool, key=lambda s: getattr(s, "_cool", 0))
+        last = getattr(sc, "_last", None)
+        if last is None:
+            last = sc._last = {}
+        w = max(getattr(sc, "_cool", 0) - t, last.get(fn, 0) + DATA_GAP[fn] - t, 0)
+        if w > 0:
+            time.sleep(min(w, 60))
+        last[fn] = time.time()
+        sc._calls = getattr(sc, "_calls", 0) + 1
         return sc
 
+    def api_stats(self):
+        return " | ".join(f"{getattr(s, '_mname', '?')}: call {getattr(s, '_calls', 0)} rate {getattr(s, '_rate', 0)}"
+                          for s in (getattr(self, "dscs", None) or [self.sc]) if s is not None)
+
     def call(self, fn, *a, **k):
-        for i in range(3):
+        for i in range(4 if fn in DATA_FNS else 3):
+            sc = None
             try:
                 sc = self.pick(fn)
-                return getattr(sc, fn)(*a, **k)
+                r = getattr(sc, fn)(*a, **k)
+                sc._strikes = 0
+                return r
             except Exception as e:
-                log(f"{fn} error {str(e)[:200]} (retry {i + 1})")
                 rate = "access rate" in str(e).lower()
+                log(f"{fn} error [{getattr(sc, '_mname', '?')}] {str(e)[:160]} (retry {i + 1})")
+                if rate and sc is not None and fn in DATA_FNS:
+                    # is account ko thanda karo (6s, 12s, 24s.. max 60s) aur TURANT backup account par
+                    sc._strikes = getattr(sc, "_strikes", 0) + 1
+                    sc._rate = getattr(sc, "_rate", 0) + 1
+                    sc._cool = time.time() + min(60.0, 6.0 * 2 ** (sc._strikes - 1))
+                    continue
                 time.sleep((4.0 if rate else 1.5) * (i + 1))
                 if i == 1 and not rate:                  # rate-limit par login mat karo — usse rok aur badhta hai
                     try:
@@ -308,30 +334,56 @@ class Bot:
                 time.sleep(1.05)
         return out
 
-    def candles(self, o, direct=False):
+    def hub(self):
+        """Level tracker (data hub) ki haalat: kab zinda tha, kis candle ka kaam poora kiya."""
+        try:
+            return json.load(open(os.path.join(HERE, "candle_cache", "_hub.json")))
+        except Exception:
+            return {}
+
+    def cached(self, o, want, n):
+        """Hub ki laayi candles (sirf band ho chuki). Taaza na ho to None."""
+        try:
+            d = json.load(open(os.path.join(HERE, "candle_cache", f"{o['t']}.json")))
+            rows = d.get("c") or []
+            close_ts = (want + timedelta(minutes=5)).timestamp()
+            # cache candle band hone KE BAAD likhi gayi ho — warna adhuri candle (galat close) mil sakti hai
+            if not rows or d.get("at", 0) < close_ts + 1 or time.time() - d.get("at", 0) > 400:
+                return None
+            last = datetime.strptime(rows[-1]["t"], "%Y-%m-%d %H:%M").replace(tzinfo=IST)
+            if last < want:
+                return None
+            out = []
+            for x in rows:
+                t = datetime.strptime(x["t"], "%Y-%m-%d %H:%M").replace(tzinfo=IST)
+                if t <= want:
+                    out.append({"t": t, "o": x["o"], "h": x["h"], "l": x["l"], "c": x["c"]})
+            return out
+        except Exception:
+            return None
+
+    def candles(self, o, direct=False, want=None, wait=True):
+        """GitHub par: data hub (level tracker) ki candles. Hub ne kaam poora kar diya aur ye option nahi laaya,
+        ya hub band hai, ya SHARE_WAIT nikal gaya -> khud laao (apne MUKHYA/BACKUP data account se).
+        wait=False: hub abhi la raha ho to None (dusre option dekho, baad me aana)."""
         n = now()
-        if ON_GITHUB and not direct and not getattr(self, "_share_fail", False):   # level tracker ne jo candles laaye, wahi use karo
+        if want is None:
             want = n.replace(second=0, microsecond=0, minute=n.minute - n.minute % 5) - timedelta(minutes=5)
-            f = os.path.join(HERE, "candle_cache", f"{o['t']}.json")
-            end = time.time() + SHARE_WAIT
-            while time.time() < end:
-                try:
-                    d = json.load(open(f))
-                    rows = d.get("c") or []
-                    # cache candle band hone KE BAAD likhi gayi ho — warna adhuri candle (galat close) mil sakti hai
-                    if rows and time.time() - d.get("at", 0) < 400 and d.get("at", 0) >= (want + timedelta(minutes=5)).timestamp() + 1:
-                        last = datetime.strptime(rows[-1]["t"], "%Y-%m-%d %H:%M").replace(tzinfo=IST)
-                        if last >= want:
-                            out = []
-                            for x in rows:
-                                t = datetime.strptime(x["t"], "%Y-%m-%d %H:%M").replace(tzinfo=IST)
-                                if t + timedelta(minutes=5) <= n - timedelta(seconds=3) or t <= want:
-                                    out.append({"t": t, "o": x["o"], "h": x["h"], "l": x["l"], "c": x["c"]})
-                            return [k for k in out if k["t"] <= want]
-                except Exception:
-                    pass
-                time.sleep(1)
-            self._share_fail = True                       # tracker se nahi mili — is scan me baaki khud laao
+        if ON_GITHUB and not direct:
+            close_ts = (want + timedelta(minutes=5)).timestamp()
+            while True:
+                got = self.cached(o, want, n)
+                if got is not None:
+                    return got
+                h = self.hub()
+                alive = time.time() - h.get("at", 0) < 420
+                done = h.get("close", 0) >= close_ts and h.get("done")
+                if not alive or done or time.time() > close_ts + SHARE_WAIT:
+                    break                                   # hub se nahi milegi — khud laao
+                if not wait:
+                    return None
+                time.sleep(0.5)
+            self._direct = getattr(self, "_direct", 0) + 1
         p = {"exchange": o["seg"], "symboltoken": o["t"], "interval": "FIVE_MINUTE",
              "fromdate": n.strftime("%Y-%m-%d 09:15"), "todate": n.strftime("%Y-%m-%d %H:%M")}
         r = self.call("getCandleData", p)
@@ -489,14 +541,32 @@ class Bot:
             self.call("cancelOrder", oid, variety)
 
     # ───────── entry ─────────
-    def try_entry(self, o, trig, tgt, close_px, ltp, conf=None):
-        fl = self.ltps([o]).get(o["t"])                 # order se theek pehle taaza LTP
+    def jump_level(self, trig, ltp):
+        """Der se pakda: taaza LTP kisi UPAR wale level ke andar, trigger se MAX_CHASE point tak? -> (trig2, tgt2)"""
+        for t2, g2 in LEVELS:
+            if t2 > trig and t2 <= ltp < g2 and ltp - t2 <= MAX_CHASE:
+                return t2, g2
+        return None
+
+    def try_entry(self, o, trig, tgt, close_px, ltp, conf=None, ckey=None, fresh=None):
+        fl = fresh if fresh is not None else self.ltps([o]).get(o["t"])   # order se theek pehle taaza LTP
         ltp = fl if fl else ltp
         if ltp is not None and (ltp >= tgt or ltp > close_px + MAX_CHASE):
             why = f"LTP {ltp:.2f} target {tgt} ke upar nikal chuka" if ltp >= tgt else \
                   f"LTP {ltp:.2f} candle close {close_px:.2f} se {ltp - close_px:.2f} point upar (max {MAX_CHASE:.0f})"
-            self.tg(f"⏭ [{self.mode}] SIGNAL CHHODA (der ho gayi): {o['m']} {int(o['k'])} {o['cp']} {trig}->{tgt} | {why}")
             self.st["seen"].append(f"LATE|{o['t']}|{trig}")
+            j = self.jump_level(trig, ltp) if fl else None
+            if j and not any(p["o"]["t"] == o["t"] and p["trig"] == j[0] for p in self.st["positions"]) \
+                    and f"{o['t']}|{j[0]}|{ckey}" not in self.st["seen"]:
+                allow = JUMP_LIVE if self.mode == "LIVE" else JUMP_PAPER
+                if allow:
+                    self.tg(f"⤴ [{self.mode}] LEVEL BADLA (der se pakda): {o['m']} {int(o['k'])} {o['cp']} {trig}->{tgt} ka signal, "
+                            f"par LTP {ltp:.2f} ab {j[0]}->{j[1]} level me ({ltp - j[0]:.2f} point upar, max {MAX_CHASE:.0f}) → is level par entry")
+                    self.st["seen"].append(f"{o['t']}|{j[0]}|{ckey}")
+                    c2 = dict(conf or {}); c2["jump_from"] = f"{trig}->{tgt}"; c2["sig_ltp"] = ltp
+                    return self.try_entry(o, j[0], j[1], float(j[0]), ltp, c2, ckey=ckey, fresh=ltp)
+                why += f" | LTP ab {j[0]}->{j[1]} level me — LIVE me level-badal entry band (sirf PAPER)"
+            self.tg(f"⏭ [{self.mode}] SIGNAL CHHODA (der ho gayi): {o['m']} {int(o['k'])} {o['cp']} {trig}->{tgt} | {why}")
             return
         if ltp is not None and ltp < trig:
             self.tg(f"⏭ [{self.mode}] SIGNAL CHHODA (level toota): {o['m']} {int(o['k'])} {o['cp']} {trig}->{tgt} | "
@@ -671,7 +741,7 @@ class Bot:
             fund_now = self.st["cap"] + self.st["realized"]
             d = dict(mode=self.mode, date=self.day, index=o["m"], strike=int(o["k"]), cp=o["cp"], symbol=o["s"],
                      trig=p["trig"], tgt=p["tgt"], conf_t=p.get("conf_t"), conf_close=p.get("conf_close"),
-                     prev_close=p.get("prev_close"), sig_ltp=p.get("sig_ltp"),
+                     prev_close=p.get("prev_close"), sig_ltp=p.get("sig_ltp"), jump_from=p.get("jump_from"),
                      entry_t=p.get("entry_t", ""), entry=p["fill"], lots=p.get("lots", p["qty"] // o["lot"]), lot=o["lot"],
                      qty=p["qty"], entry_val=p["fill"] * p["qty"], buy_chg=bb, sl=p.get("sl0", p.get("sl")), peak=p.get("peak"),
                      peak_t=p.get("peak_t"),
@@ -762,7 +832,8 @@ class Bot:
 
     # ───────── signal check (har 5m candle close ke baad) ─────────
     def check_signals(self):
-        self._share_fail = False
+        self._direct = 0
+        t0 = time.time()
         self.load_chain()
         allo = [o for m in self.chain for o in self.chain[m]]
         lt = self.ltps(allo)
@@ -770,28 +841,48 @@ class Bot:
         cand = [o for o in allo if BAND[0] <= lt.get(o["t"], -1) <= BAND[1]
                 and any(tr <= lt[o["t"]] < tg for tr, tg in LEVELS)]
         n = now()
-        for o in cand:
-            cs = self.candles(o)
-            time.sleep(0.4)
-            if len(cs) < 1:
-                continue
-            k = cs[-1]
-            if n - k["t"] > timedelta(minutes=9, seconds=30):   # sirf abhi band hui candle (rate-limit/proxy der ke liye 9.5 min)
-                continue
-            prev = cs[-2]["c"] if len(cs) >= 2 else k["o"]
-            for trig, tgt in LEVELS:
-                key = f"{o['t']}|{trig}|{k['t']:%H:%M}"
-                if key in self.st["seen"]:
+        want = n.replace(second=0, microsecond=0, minute=n.minute - n.minute % 5) - timedelta(minutes=5)
+        pending = list(cand)
+        idle = 0
+        while pending:
+            moved = False
+            for o in list(pending):
+                cs = self.candles(o, want=want, wait=False)      # jo option hub ne la diya, wo pehle
+                if cs is None:
                     continue
-                if k["c"] > trig and prev <= trig and k["c"] < tgt:
-                    self.st["seen"].append(key)
-                    if any(p["o"]["t"] == o["t"] and p["trig"] == trig for p in self.st["positions"]):
-                        continue
-                    log(f"SIGNAL {o['s']} {trig}->{tgt} close {k['c']:.2f} @ {k['t']:%H:%M}")
-                    conf = {"conf_t": f"{k['t']:%H:%M}-{k['t'] + timedelta(minutes=5):%H:%M}", "conf_close": k["c"],
-                            "prev_close": prev, "sig_ltp": lt.get(o["t"])}
-                    self.try_entry(o, trig, tgt, k["c"], lt.get(o["t"]), conf)
+                pending.remove(o); moved = True
+                self.eval_signal(o, cs, n, lt)
+            if pending and not moved:
+                idle += 1
+                if self.st["positions"] and idle % 4 == 0:
+                    try:
+                        self.manage()                            # intezaar me bhi khule trade sambhalo
+                    except Exception:
+                        log(traceback.format_exc())
+                else:
+                    time.sleep(0.5)
         self.save()
+        log(f"SCAN {want + timedelta(minutes=5):%H:%M} cand {len(cand)} | {time.time() - t0:.1f}s | khud laaye {self._direct} | API {self.api_stats()}")
+
+    def eval_signal(self, o, cs, n, lt):
+        if len(cs) < 1:
+            return
+        k = cs[-1]
+        if n - k["t"] > timedelta(minutes=9, seconds=30):   # sirf abhi band hui candle (rate-limit/proxy der ke liye 9.5 min)
+            return
+        prev = cs[-2]["c"] if len(cs) >= 2 else k["o"]
+        for trig, tgt in LEVELS:
+            key = f"{o['t']}|{trig}|{k['t']:%H:%M}"
+            if key in self.st["seen"]:
+                continue
+            if k["c"] > trig and prev <= trig and k["c"] < tgt:
+                self.st["seen"].append(key)
+                if any(p["o"]["t"] == o["t"] and p["trig"] == trig for p in self.st["positions"]):
+                    continue
+                log(f"SIGNAL {o['s']} {trig}->{tgt} close {k['c']:.2f} @ {k['t']:%H:%M}")
+                conf = {"conf_t": f"{k['t']:%H:%M}-{k['t'] + timedelta(minutes=5):%H:%M}", "conf_close": k["c"],
+                        "prev_close": prev, "sig_ltp": lt.get(o["t"])}
+                self.try_entry(o, trig, tgt, k["c"], lt.get(o["t"]), conf, ckey=f"{k['t']:%H:%M}")
 
     # ───────── main ─────────
     def normalize_state(self):
@@ -900,7 +991,7 @@ class Bot:
                 self.st["done"] = True; self.save()
                 break
             slot = (n.hour * 60 + n.minute) // 5
-            if ENTRY_FROM <= hm < ENTRY_TILL and n.second >= 40 and slot != last5:
+            if ENTRY_FROM <= hm < ENTRY_TILL and n.second >= 25 and slot != last5:
                 last5 = slot
                 try:
                     self.check_signals()

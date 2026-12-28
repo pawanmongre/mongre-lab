@@ -13,13 +13,15 @@ Data   : NIFTY (NFO) + SENSEX (BFO), nazdeeki expiry, ATM +-10 strike, CE + PE (
 Telegram: har 5m candle close ke baad — naye ENTRY aur target/breach/fail updates (sirf jab kuch ho).
 Koi order nahi. Sirf record + report.
 """
-import json, os, sys, time, traceback
+import json, os, sys, threading, time, traceback
+from collections import deque
 from datetime import datetime, timedelta, timezone
 
 import pandas as pd
 import requests
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import angel_pool
 import fetch_angel
 import instruments
 
@@ -117,6 +119,136 @@ def sc():
     return fetch_angel.login()
 
 
+# ── DATA HUB: candle ka kaam do account (TRACKER_POOL) me bata — dono saath chalte, ek ruke to dusra le leta ──
+_POOL = {"p": None}
+HUB = os.path.join(CCACHE, "_hub.json")
+
+
+def pool():
+    if _POOL["p"] is None:
+        names = [x.strip() for x in os.getenv("TRACKER_POOL", "ANGEL_RO_1,ANGEL_RO_2").split(",") if x.strip()]
+        names = [n for n in names if fetch_angel.creds(n)]
+        _POOL["p"] = angel_pool.Pool(names, fetch_angel.session_for, log=lambda m: print(m, flush=True))
+    return _POOL["p"]
+
+
+def hub_beat(close_ts, done):
+    try:
+        os.makedirs(CCACHE, exist_ok=True)
+        tmp = HUB + ".tmp"
+        json.dump({"at": time.time(), "close": close_ts, "done": done}, open(tmp, "w")); os.replace(tmp, HUB)
+    except Exception:
+        pass
+
+
+def _rows(data):
+    return [{"t": str(x[0])[:16].replace("T", " "), "o": float(x[1]), "h": float(x[2]),
+             "l": float(x[3]), "c": float(x[4])} for x in (data or [])]
+
+
+def fetch_parallel(jobs, deadline):
+    """jobs: [(o, seg, day0, n)] (trader wale pehle). Har account ka ek worker; rate-limit par wo account thanda,
+    kaam wapas line me — dusra account utha leta. Har option ki candle milte hi trader ke liye share."""
+    P = pool()
+    q, lock, got, tries = deque(jobs), threading.Lock(), {}, {}
+
+    def worker(a):
+        while time.time() < deadline:
+            t = time.time()
+            if a.cool_until > t and any(b.cool_until <= t for b in P.accts if b is not a):
+                time.sleep(0.3); continue                       # ye thanda — kaam dusre ko lene do
+            with lock:
+                if not q:
+                    return
+                job = q.popleft()
+            o, seg, day0, n = job
+            p = {"exchange": seg, "symboltoken": str(o["t"]), "interval": "FIVE_MINUTE",
+                 "fromdate": day0.strftime("%Y-%m-%d %H:%M"), "todate": n.strftime("%Y-%m-%d %H:%M")}
+            try:
+                r = P.call_on(a, "getCandleData", p)
+                if r and r.get("status"):
+                    rows = _rows(r.get("data"))
+                    share_candles(o["t"], rows)
+                    got[str(o["t"])] = rows
+                    a.ok()
+                    continue
+                msg = str((r or {}).get("message", "")) or "khaali jawab"
+                if angel_pool.is_token(msg):
+                    P.relogin(a)
+                raise RuntimeError(msg)
+            except Exception as e:
+                if angel_pool.is_rate(e):
+                    a.cool()
+                else:
+                    a.errs += 1
+                    print(f"[hub] {a.name} candle err {str(e)[:100]}", flush=True)
+                k = str(o["t"]); tries[k] = tries.get(k, 0) + 1
+                if tries[k] < 5:
+                    with lock:
+                        q.appendleft(job)
+
+    th = [threading.Thread(target=worker, args=(a,), daemon=True) for a in P.accts]
+    for x in th:
+        x.start()
+    for x in th:
+        x.join(max(0.0, deadline - time.time()))
+    return got
+
+
+def prepare(market, st, prefer):
+    """Spot + chain + LTP (us market ke mukhya account se) -> kin option ki candle chahiye."""
+    get = lambda *a: pool().call("getMarketData", *a, prefer=prefer)
+    spot, exp, ch = chain(market, get)
+    if not ch:
+        return None
+    seg = ch[0]["x"]
+    n = now()
+    day0 = n.replace(hour=9, minute=15, second=0, microsecond=0)
+    lt = ltps(seg, [o["t"] for o in ch], get)
+    open_toks = {k.split("|")[1] for k, v in st["alerted"].items() if k.startswith(market + "|") and v == "OPEN"}
+    cand = [o for o in ch if BAND[0] <= lt.get(str(o["t"]), -1) <= BAND[1] or str(o["t"]) in open_toks]
+    cand.sort(key=lambda o: 0 if any(a <= lt.get(str(o["t"]), -1) < b for a, b in TRADER_LEVELS) else 1)
+    return {"spot": spot, "exp": exp, "ch": ch, "seg": seg, "n": n, "day0": day0, "cand": cand,
+            "pri": sum(1 for o in cand if any(a <= lt.get(str(o["t"]), -1) < b for a, b in TRADER_LEVELS))}
+
+
+def hub_scan(st, close_ts):
+    """5m candle band hone ke baad: dono market ki candles do account se saath-saath, phir signal hisaab."""
+    t0 = time.time()
+    hub_beat(close_ts, False)
+    preps = {}
+    for i, m in enumerate(MARKETS):
+        try:
+            x = prepare(m, st, i)
+            if x:
+                preps[m] = x
+        except Exception:
+            traceback.print_exc()
+    # trader wale option pehle, NIFTY/SENSEX baari-baari
+    lists = [[(o, p["seg"], p["day0"], p["n"]) for o in p["cand"]] for p in preps.values()]
+    pri = [l[:p["pri"]] for l, p in zip(lists, preps.values())]
+    rest = [l[p["pri"]:] for l, p in zip(lists, preps.values())]
+    jobs = []
+    for grp in (pri, rest):
+        for i in range(max([len(g) for g in grp] or [0])):
+            for g in grp:
+                if i < len(g):
+                    jobs.append(g[i])
+    got = fetch_parallel(jobs, time.time() + 150) if jobs else {}
+    t1 = time.time()
+    hub_beat(close_ts, True)
+    res = []
+    for m, p in preps.items():
+        try:
+            r = process(m, st, prep=p, got=got)
+            if r:
+                res.append(r)
+        except Exception:
+            traceback.print_exc()
+    print(f"[hub] candle {len(got)}/{len(jobs)} in {t1 - t0:.1f}s | {pool().stats()}", flush=True)
+    return res
+
+
 def candles_today(token, seg, day_start, upto):
     p = {"exchange": seg, "symboltoken": str(token), "interval": "FIVE_MINUTE",
          "fromdate": day_start.strftime("%Y-%m-%d %H:%M"), "todate": upto.strftime("%Y-%m-%d %H:%M")}
@@ -137,23 +269,25 @@ def candles_today(token, seg, day_start, upto):
     return []
 
 
-def chain(market):
+def chain(market, get=None):
+    get = get or (lambda *a: sc().getMarketData(*a))
     ex, tok = instruments.index_token(market)
-    spot = float(sc().getMarketData("LTP", {ex: [tok]})["data"]["fetched"][0]["ltp"])
+    spot = float(get("LTP", {ex: [tok]})["data"]["fetched"][0]["ltp"])
     exp, ch = instruments.nearest_chain(market, spot, 10)
     return spot, exp, ch
 
 
-def ltps(seg, toks):
+def ltps(seg, toks, get=None):
     out = {}
     for i in range(0, len(toks), 50):
         try:
-            r = sc().getMarketData("LTP", {seg: toks[i:i + 50]})
+            r = get("LTP", {seg: toks[i:i + 50]}) if get else sc().getMarketData("LTP", {seg: toks[i:i + 50]})
             for d in (r.get("data") or {}).get("fetched") or []:
                 out[str(d["symbolToken"])] = float(d["ltp"])
         except Exception as e:
             print("ltp err:", e)
-        time.sleep(1.1)
+        if not get:
+            time.sleep(1.1)                       # pool apna faasla khud rakhta hai
     return out
 
 
@@ -202,14 +336,19 @@ def rows_from(market, o, exp, sigs):
 
 
 # ───────────────────────── live loop ─────────────────────────
-def process(market, st, final=False, full=False, silent=False):
-    spot, exp, ch = chain(market)
-    if not ch:
-        print(market, "chain nahi"); return
-    seg = ch[0]["x"]
-    n = now()
-    day0 = n.replace(hour=9, minute=15, second=0, microsecond=0)
-    if full:
+def process(market, st, final=False, full=False, silent=False, prep=None, got=None):
+    if prep is not None:
+        spot, exp, ch, seg, n, day0, cand = (prep[k] for k in ("spot", "exp", "ch", "seg", "n", "day0", "cand"))
+    else:
+        spot, exp, ch = chain(market)
+        if not ch:
+            print(market, "chain nahi"); return
+        seg = ch[0]["x"]
+        n = now()
+        day0 = n.replace(hour=9, minute=15, second=0, microsecond=0)
+    if prep is not None:
+        pass
+    elif full:
         cand = ch
     else:
         lt = ltps(seg, [o["t"] for o in ch])
@@ -220,12 +359,16 @@ def process(market, st, final=False, full=False, silent=False):
     hist = stats()
     evs, rows = [], []
     for o in cand:
-        cs = candles_today(o["t"], seg, day0, n)
-        if cs and not full:
-            share_candles(o["t"], cs)
+        if got is not None:
+            cs = got.get(str(o["t"])) or []           # hub ne pehle hi laa kar share kar di
+        else:
+            cs = candles_today(o["t"], seg, day0, n)
+            if cs and not full:
+                share_candles(o["t"], cs)
         cs = [k for k in cs if datetime.strptime(k["t"], "%Y-%m-%d %H:%M").replace(tzinfo=IST) + timedelta(minutes=5)
               <= n - timedelta(seconds=5) and k["t"][:10] == n.strftime("%Y-%m-%d")]
-        time.sleep(0.4)
+        if got is None:
+            time.sleep(0.4)
         if not cs:
             continue
         sigs = signals_for_day(cs, final=final)
@@ -671,19 +814,26 @@ def main():
         if wd < 5 and (9, 15) <= hm < (15, 31):
             # agli 5m candle close + 20 sec tak ruko
             nxt = n.replace(second=0, microsecond=0) + timedelta(minutes=5 - n.minute % 5)
-            wait = (nxt - n).total_seconds() + 20
+            wait = (nxt - n).total_seconds() + 15     # candle band + 15s (Angel candle taiyar), trader +25s par padhta hai
             if time.time() - T0 + wait > JOB_BUDGET_S:
                 break
             listen(wait)
             res = []
-            for m in MARKETS:
-                try:
-                    r = process(m, st)
-                    if r:
-                        res.append(r)
-                except Exception:
-                    traceback.print_exc()
-                    fetch_angel._SESSION["sc"] = None
+            try:
+                use_hub = bool(pool())
+            except Exception:
+                traceback.print_exc(); use_hub = False
+            if use_hub:
+                res = hub_scan(st, nxt.timestamp())
+            else:                                   # pool ka koi account nahi chala — purana tareeka (ek account)
+                for m in MARKETS:
+                    try:
+                        r = process(m, st)
+                        if r:
+                            res.append(r)
+                    except Exception:
+                        traceback.print_exc()
+                        fetch_angel._SESSION["sc"] = None
             try:
                 send_updates(res)
             except Exception:

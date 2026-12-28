@@ -44,7 +44,10 @@ def trade_card(path,d):
     y=350
     rbox(ax,72,y-30,W-144,60,"#f5f3ff",14,3)
     rbox(ax,86,y-18,120,36,"#7c3aed",18,4); T(ax,146,y,"SIGNAL",5.4,"#fff","bold","center")
-    T(ax,226,y,f"5m candle {d['conf_t']} closed {d['conf_close']:.2f} above {d['trig']}   ·   prev close {d['prev_close']:.2f}",5.7,"#4c1d95")
+    if d.get("jump_from"):
+        T(ax,226,y,f"5m candle {d['conf_t']} closed {d['conf_close']:.2f} ({d['jump_from']}) · late, LTP {d.get('sig_ltp') or 0:.2f} → level {d['trig']}",5.7,"#4c1d95")
+    else:
+        T(ax,226,y,f"5m candle {d['conf_t']} closed {d['conf_close']:.2f} above {d['trig']}   ·   prev close {d['prev_close']:.2f}",5.7,"#4c1d95")
     # orders table
     y=420
     for x,h,ha in [(240,"TIME","left"),(470,"PRICE","left"),(650,"QTY","left"),(W-90,"VALUE","right")]: T(ax,x,y,h,5.1,"#94a3b8","bold",ha)

@@ -71,8 +71,14 @@ jobs:
           ANGEL_RO_4_CLIENT_CODE: ${{ secrets.ANGEL_RO_4_CLIENT_CODE }}
           ANGEL_RO_4_PASSWORD: ${{ secrets.ANGEL_RO_4_PASSWORD }}
           ANGEL_RO_4_TOTP_SECRET: ${{ secrets.ANGEL_RO_4_TOTP_SECRET }}
-          ANGEL_PROFILES: "ANGEL_RO_1,ANGEL_RO_4,ANGEL"
-          MONGRE_TRADER_PROFILES: "ANGEL_RO_2,ANGEL_RO_4,ANGEL"
+          # ── Angel accounts ka bantwara (har kaam ka apna account + backup; ek par rate-limit to turant dusra) ──
+          #   MAIN (ANGEL)  : sirf LIVE order / order book / position / fund  (laptop proxy IP se)
+          #   RO_1 + RO_2   : DATA HUB (level tracker) — sab option ki 5m candle, dono saath; ek ruke to dusra
+          #   RO_3 (+RO_4)  : LIVE trader ka LTP (laptop IP se)
+          #   RO_4 (+RO_3)  : PAPER trader ka LTP
+          ANGEL_PROFILES: "ANGEL_RO_1,ANGEL_RO_2"
+          TRACKER_POOL: "ANGEL_RO_1,ANGEL_RO_2"
+          MONGRE_TRADER_PROFILES: "ANGEL_RO_4,ANGEL_RO_3"
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID:   ${{ secrets.TELEGRAM_CHAT_ID }}
           JOB_BUDGET_S:       "20400"
@@ -84,18 +90,20 @@ jobs:
           MONGRE_LEVEL_MODE:    ${{ vars.MONGRE_LEVEL_MODE || 'PAPER' }}
           MONGRE_LEVEL_CONFIRM: ${{ vars.MONGRE_LEVEL_CONFIRM }}
           MONGRE_LEVEL_CAP:     "50000"
+          MONGRE_LEVEL_JUMP_LIVE: ${{ vars.MONGRE_LEVEL_JUMP_LIVE || '0' }}   # der se pakde signal par agle level ki entry: PAPER me chalu, LIVE me 1 = chalu
           ANGEL_PROXY:          ${{ secrets.ANGEL_PROXY }}
           EOD_AUTO_REPORT:      "0"              # market band hone ke baad report sirf maangne par
           TRACKER_5M_TG:        ${{ vars.TRACKER_5M_TG || '0' }}   # 5m level photo: band (1 = chalu)
         run: |
           if [ "$MONGRE_LEVEL_MODE" = "LIVE" ]; then
             # LIVE (asli order, laptop proxy se) + PAPER (har signal, alag khata) — dono saath
-            MONGRE_LIVE_DATA_PROFILES="ANGEL_RO_3,ANGEL_RO_4" JOB_BUDGET_S=20200 python lab/live_trader.py > /dev/null 2>&1 &
+            MONGRE_DATA_PROFILES="ANGEL_RO_3,ANGEL_RO_4" JOB_BUDGET_S=20200 python lab/live_trader.py > /dev/null 2>&1 &
             TL=$!
-            MONGRE_LEVEL_MODE=PAPER MONGRE_LEVEL_CONFIRM= ANGEL_PROXY= JOB_BUDGET_S=20200 python lab/live_trader.py > /dev/null 2>&1 &
+            sleep 8   # dono trader ek saath login na karein (Angel login limit)
+            MONGRE_LEVEL_MODE=PAPER MONGRE_LEVEL_CONFIRM= ANGEL_PROXY= MONGRE_DATA_PROFILES="ANGEL_RO_4,ANGEL_RO_3" JOB_BUDGET_S=20200 python lab/live_trader.py > /dev/null 2>&1 &
             TP=$!
           else
-            JOB_BUDGET_S=20200 python lab/live_trader.py > /dev/null 2>&1 &
+            MONGRE_DATA_PROFILES="ANGEL_RO_4,ANGEL_RO_3" JOB_BUDGET_S=20200 python lab/live_trader.py > /dev/null 2>&1 &
             TP=$!; TL=$TP
           fi
           python lab/level_tracker.py
