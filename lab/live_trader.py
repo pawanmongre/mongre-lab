@@ -61,6 +61,10 @@ JUMP_LIVE = os.getenv("MONGRE_LEVEL_JUMP_LIVE", "0") == "1"
 MAX_CHASE = float(os.getenv("MONGRE_MAX_CHASE", "5.0"))   # candle close se itne point se zyada upar ho to entry nahi
 SL_LIMIT_GAP = 2.00     # SL-LIMIT: price = trigger - 2.00
 LEVEL_FAIL_15M = os.getenv("MONGRE_LEVEL_FAIL", "1") == "1"   # 15m close trigger ke neeche -> exit
+# "after" (naya, 28-Dec): sirf wahi 15m candle gini jaati hai jo entry ke BAAD shuru hui (pehli adhoori 15m candle nahi).
+# 12 din ke tracker data me pehli adhoori 15m candle ne 110 trade kaate: 60 baad me target tak jaate, 50 haarte.
+# "first" = purana niyam (entry ke baad band hone wali pehli 15m candle se hi).
+LF_MODE = os.getenv("MONGRE_LF_MODE", "after").lower()
 EXIT_BUF = 1.00         # 15:20 exit LIMIT SELL = LTP - 1.00
 
 # ── Angel One charges (angelone.in/pricing, Options; STT Budget-2026 ke baad 0.15%) ──
@@ -887,7 +891,9 @@ class Bot:
             time.sleep(0.4)
             for k in cs:                                 # 15m candle ka aakhri 5m hissa: :10 :25 :40 :55 par shuru
                 end = k["t"] + timedelta(minutes=5)
-                if k["t"].minute % 15 != 10 or end.strftime("%H:%M") <= p["lf_from"] or end > n:
+                st15 = end - timedelta(minutes=15)
+                early = (st15.strftime("%H:%M") < p["lf_from"]) if LF_MODE == "after" else (end.strftime("%H:%M") <= p["lf_from"])
+                if k["t"].minute % 15 != 10 or early or end > n:
                     continue
                 if f"{end:%H:%M}" in p.get("lf_seen", []):
                     continue
@@ -1127,7 +1133,7 @@ class Bot:
             self.st["start_msg"] = True; self.save()
             self.tg(f"▶ MONGRE LEVEL [{self.mode}] shuru | " + (f"Angel account available Rs {self.broker_avail(fresh=True) or 0:,.2f} (asli, max seema Rs {self.st['cap']:,.0f})" if self.mode == "LIVE" else f"aaj ka trading fund Rs {self.st['cap']:,.2f}") + f" | Profit account Rs {self.bal['pnl_account']:+,.2f} ({len(self.bal['days'])} din"
                 f"{', Angel free cash ' + format(self.broker_cash() or 0, ',.2f') if self.mode == 'LIVE' else ''})\n"
-                f"Niyam: har level pehle 2 lot, fund kam to 1 lot | SL {SL_PCT * 100:.0f}% | 15m close level ke neeche = exit | target ke baad 1pt trail | 15:20 sab band")
+                f"Niyam: har level pehle 2 lot, fund kam to 1 lot | SL {SL_PCT * 100:.0f}% | {'entry ke baad shuru hui ' if LF_MODE == 'after' else ''}15m candle ka close level ke neeche = exit | target ke baad 1pt trail | 15:20 sab band")
         last5 = None
         while True:
             n = now()

@@ -91,6 +91,7 @@ jobs:
           MONGRE_LEVEL_MODE:    ${{ vars.MONGRE_LEVEL_MODE || 'PAPER' }}
           MONGRE_LEVEL_CONFIRM: ${{ vars.MONGRE_LEVEL_CONFIRM }}
           MONGRE_LEVEL_CAP:     "50000"
+          MONGRE_LF_MODE: ${{ vars.MONGRE_LF_MODE || 'after' }}   # LEVEL FAIL: after = entry ke baad shuru hui 15m candle se (first = purana)
           MONGRE_LEVEL_JUMP_LIVE: ${{ vars.MONGRE_LEVEL_JUMP_LIVE || '0' }}   # der se pakde signal par agle level ki entry: PAPER me chalu, LIVE me 1 = chalu
           ANGEL_PROXY:          ${{ secrets.ANGEL_PROXY }}
           EOD_AUTO_REPORT:      "0"              # market band hone ke baad report sirf maangne par
