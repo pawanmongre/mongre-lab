@@ -1,0 +1,36 @@
+name: Level tracker data export (cache -> data-archive)
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tracker ka data (aakhri save hua cache)
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            lvl
+            live
+          key: lvl-store-none-${{ github.run_id }}
+          restore-keys: lvl-store-
+      - uses: actions/checkout@v4
+        with:
+          ref: data-archive
+          path: arch
+      - name: Sirf level signals copy (koi secret nahi)
+        run: |
+          D=$(TZ=Asia/Kolkata date +%Y-%m-%d_%H%M)
+          mkdir -p arch/archive/levels
+          ls -la lvl | head -30
+          cp lvl/level_signals.csv "arch/archive/levels/level_signals_${D}.csv"
+          cp lvl/level_signals.csv arch/archive/levels/level_signals_latest.csv
+          wc -l arch/archive/levels/level_signals_latest.csv
+          cd arch && git config user.name "mongre-bot" && git config user.email "bot@users.noreply.github.com"
+          git add archive/levels && git commit -qm "level signals export ${D}" && git push -q
