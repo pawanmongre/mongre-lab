@@ -663,6 +663,19 @@ def handle_cmd(text):
                 lines = open(fp, encoding="utf-8").read().splitlines()[-20:]
                 txt = "\n".join(_re.sub(r"bot\d+:[\w-]+", "bot***", l)[:180] for l in lines) or "(log khaali)"
                 tg(f"🩺 {label} TRADER LOG (aakhri 20 line):\n" + txt[-3900:])
+            fl = []
+            for nm in ("A", "B"):                          # live feed (WebSocket) ki haalat
+                try:
+                    st = json.load(open(os.path.join(ROOT, "live", f"feed_{nm}", "state.json")))
+                    age = time.time() - st.get("at", 0)
+                    fl.append(f"FEED {nm}: {'✅ chalu' if st.get('ok') and age < 3 else '❌ band'} | likha {age:.0f}s pehle | "
+                              f"token {len(st.get('sub') or {})} | tick {st.get('ticks', 0)} | dobara jode {st.get('reconnects', 0)} | samay-farq {st.get('off', 0):.0f}s")
+                except Exception:
+                    fl.append(f"FEED {nm}: ❌ file nahi")
+                lp = os.path.join(ROOT, "live", f"feed_{nm}", "log.txt")
+                if os.path.exists(lp):
+                    fl += ["  " + l[:160] for l in open(lp, encoding="utf-8").read().splitlines()[-3:]]
+            tg("📡 LIVE FEED (WebSocket):\n" + "\n".join(fl)[-3900:])
         except Exception as e:
             tg(f"trader log nahi mila: {type(e).__name__}")
         return
