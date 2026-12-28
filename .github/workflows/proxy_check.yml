@@ -1,0 +1,37 @@
+name: Laptop proxy check (GitHub -> laptop -> Angel)
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q smartapi-python pyotp logzero requests
+      - name: Tailscale
+        uses: tailscale/github-action@v3
+        with:
+          authkey: ${{ secrets.TS_AUTHKEY }}
+      - name: Proxy se IP aur Angel login (koi order nahi)
+        env:
+          ANGEL_PROXY:        ${{ secrets.ANGEL_PROXY }}
+          ANGEL_API_KEY:      ${{ secrets.ANGEL_API_KEY }}
+          ANGEL_CLIENT_CODE:  ${{ secrets.ANGEL_CLIENT_CODE }}
+          ANGEL_PASSWORD:     ${{ secrets.ANGEL_PASSWORD }}
+          ANGEL_TOTP_SECRET:  ${{ secrets.ANGEL_TOTP_SECRET }}
+          ANGEL_PROFILES:     "ANGEL"
+        run: |
+          if [ -z "$ANGEL_PROXY" ]; then echo "PROXY: ANGEL_PROXY secret nahi mila"; exit 1; fi
+          IP=$(curl -s -m 20 -x "$ANGEL_PROXY" https://api.ipify.org || true)
+          # public log hai — poora IP nahi dikhate
+          echo "PROXY IP (chhupa ke): $(echo "$IP" | sed -E 's/\.[0-9]+\.[0-9]+$/.x.x/')  ${IP:+(laptop se jawab aaya)}"
+          [ -z "$IP" ] && { echo "PROXY: laptop tak nahi pahunche — laptop on? proxy script chalu? Tailscale connected?"; exit 1; }
+          HTTPS_PROXY="$ANGEL_PROXY" HTTP_PROXY="$ANGEL_PROXY" python lab/angel_health.py 2>&1 | grep -E "HEALTH" || true

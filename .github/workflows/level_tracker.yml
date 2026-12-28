@@ -43,6 +43,12 @@ jobs:
           key: lab-store-none-${{ github.run_id }}
           restore-keys: lab-store-
 
+      - name: Tailscale — laptop proxy tak private raasta (sirf LIVE me)
+        if: vars.MONGRE_LEVEL_MODE == 'LIVE'
+        uses: tailscale/github-action@v3
+        with:
+          authkey: ${{ secrets.TS_AUTHKEY }}
+
       - name: Track levels (market time me har 5m candle)
         env:
           ANGEL_API_KEY:      ${{ secrets.ANGEL_API_KEY }}
@@ -74,8 +80,9 @@ jobs:
           SENSEX_LOT:         "20"     # Jan-2027 expiry se 25
           CHARGE_PER_ORDER:   "37"
           # ---- TRADER (Niyam A) ----
-          MONGRE_LEVEL_MODE:    "PAPER"          # LIVE ke liye: LIVE + CONFIRM + ANGEL_PROXY secret (fixed IP)
-          MONGRE_LEVEL_CONFIRM: ""
+          # LIVE/PAPER repo VARIABLE se (Settings > Secrets and variables > Actions > Variables) — code badle bina
+          MONGRE_LEVEL_MODE:    ${{ vars.MONGRE_LEVEL_MODE || 'PAPER' }}
+          MONGRE_LEVEL_CONFIRM: ${{ vars.MONGRE_LEVEL_CONFIRM }}
           MONGRE_LEVEL_CAP:     "50000"
           ANGEL_PROXY:          ${{ secrets.ANGEL_PROXY }}
           EOD_AUTO_REPORT:      "0"              # market band hone ke baad report sirf maangne par
