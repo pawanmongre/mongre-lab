@@ -669,9 +669,9 @@ def handle_cmd(text):
                     st = json.load(open(os.path.join(ROOT, "live", f"feed_{nm}", "state.json")))
                     age = time.time() - st.get("at", 0)
                     fl.append(f"FEED {nm}: {'✅ chalu' if st.get('ok') and age < 3 else '❌ band'} | likha {age:.0f}s pehle | "
-                              f"token {len(st.get('sub') or {})} | tick {st.get('ticks', 0)} | dobara jode {st.get('reconnects', 0)} | samay-farq {st.get('off', 0):.0f}s")
-                except Exception:
-                    fl.append(f"FEED {nm}: ❌ file nahi")
+                              f"token {len(st.get('sub') or {})} | tick {st.get('ticks', 0)} | dobara jode {st.get('reconnects', 0)} | samay-farq {st.get('off')}")
+                except Exception as e:
+                    fl.append(f"FEED {nm}: ❌ padh nahi paaya ({type(e).__name__})")
                 lp = os.path.join(ROOT, "live", f"feed_{nm}", "log.txt")
                 if os.path.exists(lp):
                     fl += ["  " + l[:160] for l in open(lp, encoding="utf-8").read().splitlines()[-3:]]
