@@ -13,7 +13,7 @@ def canvas(W,H,bg):
 def grad(ax,x,y,w,h,c1,c2,r=24,z=1):
     im=ax.imshow(np.linspace(0,1,256).reshape(1,-1),extent=[x,x+w,y+h,y],cmap=LinearSegmentedColormap.from_list("g",[c1,c2]),aspect="auto",zorder=z)
     cl=FancyBboxPatch((x,y),w,h,boxstyle=f"round,pad=0,rounding_size={r}",fc="none",ec="none"); ax.add_patch(cl); im.set_clip_path(cl); return cl
-REASON={"SL":"STOP-LOSS","TRAIL":"TRAIL AFTER TARGET","15:20":"DAY-END EXIT"}
+REASON={"SL":"STOP-LOSS","TRAIL":"TRAIL AFTER TARGET","15:20":"DAY-END EXIT","MANUAL":"MANUAL EXIT (aapne khud)"}
 
 
 def trade_card(path,d):

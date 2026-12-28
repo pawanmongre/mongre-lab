@@ -405,6 +405,53 @@ class Bot:
             self.tg(f"⚠ ORDER FAIL {o['s']} {side} {qty} @ {price:.2f}: {json.dumps(r)[:300]}")
         return oid
 
+    def net_qty(self, tok, max_age=20):
+        """LIVE: Angel position book me is option ki netqty. API fail = None (tab kuch maan kar faisla nahi)."""
+        c = getattr(self, "_posbook", None)
+        if not c or time.time() - c[0] > max_age:
+            r = self.call("position")
+            if not r or r.get("status") is False:
+                return None
+            c = (time.time(), r.get("data") or [])
+            self._posbook = c
+        q = 0
+        for x in c[1]:
+            if str(x.get("symboltoken")) == str(tok) and str(x.get("producttype", "")).upper() in ("INTRADAY", "MIS"):
+                q += int(float(x.get("netqty") or 0))
+        return q
+
+    def manual_px(self, p, book):
+        """Aapke haath se kiye SELL ka bhaav (orderBook me SL order ke alawa complete SELL)."""
+        best = None
+        for x in (book or {}).get("data") or []:
+            if (str(x.get("symboltoken")) == str(p["o"]["t"]) and str(x.get("transactiontype")).upper() == "SELL"
+                    and str(x.get("status", "")).lower() == "complete" and str(x.get("orderid")) != str(p.get("sl_oid"))):
+                best = float(x.get("averageprice") or 0) or best
+        return best
+
+    def manual_check(self, p, book, ltp, force=False):
+        """Position Angel par khatam (aapne app se bech diya) to: bacha SL cancel, MANUAL exit ka card. True = band hua."""
+        try:    # entry ke turant baad Angel ki position book der se update hoti hai — 90 sec tak jaanch nahi
+            et = datetime.strptime(f"{self.day} {p.get('entry_t', '00:00:00')}", "%Y-%m-%d %H:%M:%S").replace(tzinfo=IST)
+            if (now() - et).total_seconds() < 90:
+                return False
+        except Exception:
+            pass
+        nq = self.net_qty(p["o"]["t"], max_age=0 if force else 20)
+        if nq is None or nq > 0:
+            return False
+        time.sleep(3)                                   # dobara taaza jaanch — galti se band na maan lein
+        nq = self.net_qty(p["o"]["t"], max_age=0)
+        if nq is None or nq > 0:
+            return False
+        x = self.order_status(p.get("sl_oid"), book) or {}
+        if str(x.get("status", "")).lower() not in ("complete", "rejected", "cancelled"):
+            self.cancel(p["sl_oid"], "STOPLOSS")      # warna bacha SL SELL khaali position par short bana deta
+        px = self.manual_px(p, book) or ltp
+        self.tg(f"✋ [LIVE] {p['o']['s']} aapne khud band kiya (Angel position 0) — bacha SL order cancel, hisaab @ {px:.2f}")
+        self.close(p, px, "MANUAL")
+        return True
+
     def order_status(self, oid, book=None):
         if self.mode != "LIVE":
             return None
@@ -543,6 +590,8 @@ class Bot:
             if self.mode == "LIVE":
                 x = self.order_status(p["sl_oid"], book) or {}
                 stt = str(x.get("status", "")).lower()
+                if stt != "complete" and self.manual_check(p, book, ltp, force=stt in ("rejected", "cancelled")):
+                    continue
                 if stt == "complete":
                     exit_px = float(x.get("averageprice") or p["sl"])
                 elif stt in ("rejected", "cancelled"):
@@ -668,6 +717,8 @@ class Bot:
         if ltp is None:
             return
         if self.mode == "LIVE":
+            if self.manual_check(p, self.call("orderBook") or {}, ltp, force=True):
+                return
             self.cancel(p["sl_oid"], "STOPLOSS")
             oid = self.place(p["o"], "SELL", p["qty"], tick(max(0.05, ltp - EXIT_BUF)))
             for _ in range(15):
@@ -686,6 +737,8 @@ class Bot:
         for p in list(self.st["positions"]):
             ltp = lt.get(p["o"]["t"], p["sl"])
             if self.mode == "LIVE":
+                if self.manual_check(p, self.call("orderBook") or {}, ltp, force=True):
+                    continue
                 self.cancel(p["sl_oid"], "STOPLOSS")
                 oid = self.place(p["o"], "SELL", p["qty"], tick(max(0.05, ltp - EXIT_BUF)))
                 for _ in range(15):
