@@ -87,10 +87,19 @@ jobs:
           ANGEL_PROXY:          ${{ secrets.ANGEL_PROXY }}
           EOD_AUTO_REPORT:      "0"              # market band hone ke baad report sirf maangne par
         run: |
-          JOB_BUDGET_S=20200 python lab/live_trader.py > /dev/null 2>&1 &
-          TP=$!
+          if [ "$MONGRE_LEVEL_MODE" = "LIVE" ]; then
+            # LIVE (asli order, laptop proxy se) + PAPER (har signal, alag khata) — dono saath
+            MONGRE_LIVE_DATA_PROFILES="ANGEL_RO_3,ANGEL_RO_4" JOB_BUDGET_S=20200 python lab/live_trader.py > /dev/null 2>&1 &
+            TL=$!
+            MONGRE_LEVEL_MODE=PAPER MONGRE_LEVEL_CONFIRM= ANGEL_PROXY= JOB_BUDGET_S=20200 python lab/live_trader.py > /dev/null 2>&1 &
+            TP=$!
+          else
+            JOB_BUDGET_S=20200 python lab/live_trader.py > /dev/null 2>&1 &
+            TP=$!; TL=$TP
+          fi
           python lab/level_tracker.py
           wait $TP || true
+          wait $TL || true
 
       - name: Save tracker data
         if: always()

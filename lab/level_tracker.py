@@ -438,13 +438,21 @@ HELP = ("🤖 Commands:\n/trade — aaj ke trader (Niyam A) ke saare trade + NET
 
 
 def trade_report():
-    """GitHub PAPER/LIVE trader (Niyam A) ka aaj ka hisaab — JPG table + text."""
-    sp = os.path.join(ROOT, "live", "mongre_level_state.json")
-    spl = os.path.join(ROOT, "live", "mongre_level_state_live.json")
-    if os.path.exists(spl) and (os.getenv("MONGRE_LEVEL_MODE", "PAPER").upper() == "LIVE" or not os.path.exists(sp)):
-        sp = spl                                   # GitHub LIVE chal raha ho to asli trade dikhao
-    if not os.path.exists(sp):
-        tg("Aaj abhi tak trader ka koi record nahi."); return
+    """LIVE (asli) aur PAPER — dono khaate ki alag table."""
+    today = now().strftime("%Y-%m-%d")
+    sent = 0
+    for label, fn in (("LIVE", "mongre_level_state_live.json"), ("PAPER", "mongre_level_state.json")):
+        sp = os.path.join(ROOT, "live", fn)
+        try:
+            if os.path.exists(sp) and json.load(open(sp, encoding="utf-8")).get("day") == today:
+                _trade_report_one(sp, label); sent += 1
+        except Exception as e:
+            tg(f"⚠ {label} table nahi bani: {e}")
+    if not sent:
+        tg("Aaj abhi tak trader ka koi record nahi.")
+
+
+def _trade_report_one(sp, label):
     st = json.load(open(sp, encoding="utf-8"))
     c, op = st.get("closed", []), st.get("positions", [])
     import matplotlib
@@ -460,7 +468,7 @@ def trade_report():
     cols = ["Entry-Exit", "Option", "Level", "Qty", "Entry", "Exit", "Kaise", "Gross Rs", "Charges Rs", "Net Rs"]
     h = 1.3 + 0.3 * (len(rows) + 1)
     fig = plt.figure(figsize=(14, h))
-    fig.text(.5, 1 - .35 / h, f"MONGRE TRADER - {st.get('day')} | fund Rs {st.get('cap') or 0:,.0f} | NET Rs {net:,.2f} (charges shamil)",
+    fig.text(.5, 1 - .35 / h, f"MONGRE TRADER [{label}] - {st.get('day')} | fund Rs {st.get('cap') or 0:,.0f} | NET Rs {net:,.2f} (charges shamil)",
              ha="center", fontsize=13, fontweight="bold")
     fig.text(.5, 1 - .7 / h, "Niyam: pehle 2 lot, fund kam to 1 lot | SL 18% | target ke baad 1pt trail | charges Angel ke hisaab se", ha="center", fontsize=9.5, color="#444")
     ax = fig.add_axes([.01, .01, .98, .3 * (len(rows) + 1) / h]); ax.axis("off")
@@ -472,21 +480,25 @@ def trade_report():
             cell.set_facecolor("#e8eef5"); cell.set_text_props(fontweight="bold")
         elif j in (7, 9) and rows[i - 1][j] not in ("-",):
             cell.set_facecolor("#dff3e3" if not rows[i - 1][j].startswith("-") else "#f9e0e0")
-    out = os.path.join(LVL, "trades.jpg")
+    out = os.path.join(LVL, f"trades_{label.lower()}.jpg")
     fig.savefig(out, dpi=130, bbox_inches="tight", pil_kwargs={"quality": 92}); plt.close(fig)
-    tg_photo(out, f"Trader aaj: {len(c)} band, {len(op)} khule | gross Rs {gsum:+,.2f} | charges Rs {csum:,.2f} | realised NET Rs {net:+,.2f}")
+    tg_photo(out, f"[{label}] Trader aaj: {len(c)} band, {len(op)} khule | gross Rs {gsum:+,.2f} | charges Rs {csum:,.2f} | realised NET Rs {net:+,.2f}")
 
 
 def handle_cmd(text):
     cmd = text.strip().split()[0].split("@")[0].lower().lstrip("/") if text.strip() else ""
     if cmd in ("tlog", "log", "check"):
         try:
-            lines = open(os.path.join(ROOT, "live", "mongre_level_log.txt"), encoding="utf-8").read().splitlines()[-25:]
             import re as _re
-            txt = "\n".join(_re.sub(r"bot\d+:[\w-]+", "bot***", l)[:180] for l in lines) or "(log khaali)"
+            for label, fn in (("LIVE", "mongre_level_log_live.txt"), ("PAPER", "mongre_level_log.txt")):
+                fp = os.path.join(ROOT, "live", fn)
+                if not os.path.exists(fp):
+                    continue
+                lines = open(fp, encoding="utf-8").read().splitlines()[-20:]
+                txt = "\n".join(_re.sub(r"bot\d+:[\w-]+", "bot***", l)[:180] for l in lines) or "(log khaali)"
+                tg(f"🩺 {label} TRADER LOG (aakhri 20 line):\n" + txt[-3900:])
         except Exception as e:
-            txt = f"trader log nahi mila: {type(e).__name__}"
-        tg("🩺 TRADER LOG (aakhri 25 line):\n" + txt[-3900:])
+            tg(f"trader log nahi mila: {type(e).__name__}")
         return
     if cmd in ("trade", "trades", "trader", "update"):
         trade_report()

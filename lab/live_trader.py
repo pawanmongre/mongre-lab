@@ -118,10 +118,11 @@ class Bot:
             os.environ["HTTPS_PROXY"] = self.proxy
             os.environ["HTTP_PROXY"] = self.proxy
             os.environ["NO_PROXY"] = "api.telegram.org,margincalculator.angelbroking.com"
-        global STATE_FILE, BAL_FILE
+        global STATE_FILE, BAL_FILE, LOG_FILE
         if self.mode == "LIVE":     # LIVE ka khata PAPER se bilkul alag — paper ki position kabhi asli order se na chhedi jaaye
             STATE_FILE = os.path.join(HERE, "mongre_level_state_live.json")
             BAL_FILE = os.path.join(HERE, "mongre_balance_live.json")
+            LOG_FILE = os.path.join(HERE, "mongre_level_log_live.txt")
         self.cap_limit = float(os.getenv("MONGRE_LEVEL_CAP", "50000"))
         self.bal = {"start": self.cap_limit, "balance": self.cap_limit, "days": []}
         self.tg_tok, self.tg_chat = os.getenv("TELEGRAM_BOT_TOKEN"), os.getenv("TELEGRAM_CHAT_ID")
