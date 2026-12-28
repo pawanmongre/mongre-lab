@@ -203,6 +203,7 @@ class Bot:
         import pyotp
         from SmartApi import SmartConnect
         self.dsc = None
+        self.dscs = []
         for pf in [x.strip() for x in (os.getenv("MONGRE_LIVE_DATA_PROFILES") or "ANGEL_RO_2,ANGEL_RO_4").split(",") if x.strip()]:
             k = {f: os.getenv(f"{pf}_{f}") for f in ("API_KEY", "CLIENT_CODE", "PASSWORD", "TOTP_SECRET")}
             if not all(k.values()):
@@ -211,22 +212,38 @@ class Bot:
                 sc = SmartConnect(api_key=k["API_KEY"])
                 r = sc.generateSession(k["CLIENT_CODE"], k["PASSWORD"], pyotp.TOTP(k["TOTP_SECRET"]).now())
                 if r and r.get("status"):
-                    self.dsc = sc
+                    self.dscs.append(sc)
                     log(f"data login ok ({pf}) — candle/LTP isse, order MAIN se")
-                    return
             except Exception as e:
                 log(f"data login {pf} fail {str(e)[:80]}")
-        log("data account nahi mila — data bhi MAIN se")
+        self.dsc = self.dscs[0] if self.dscs else None
+        if not self.dscs:
+            log("data account nahi mila — data bhi MAIN se")
+
+    def pick(self, fn):
+        """Data call: data accounts me baari-baari + har account par candle call me 0.4s ka faasla (Angel limit 3/sec)."""
+        pool = getattr(self, "dscs", None) or []
+        if fn not in ("getCandleData", "getMarketData", "ltpData") or not pool:
+            return self.sc
+        self._rr = (getattr(self, "_rr", -1) + 1) % len(pool)
+        sc = pool[self._rr]
+        if fn == "getCandleData":
+            last = getattr(sc, "_mongre_last", 0.0)
+            gap = 0.4 - (time.time() - last)
+            if gap > 0:
+                time.sleep(gap)
+            sc._mongre_last = time.time()
+        return sc
 
     def call(self, fn, *a, **k):
         for i in range(3):
             try:
-                sc = self.dsc if (fn in ("getCandleData", "getMarketData", "ltpData") and getattr(self, "dsc", None)) else self.sc
+                sc = self.pick(fn)
                 return getattr(sc, fn)(*a, **k)
             except Exception as e:
                 log(f"{fn} error {str(e)[:200]} (retry {i + 1})")
                 rate = "access rate" in str(e).lower()
-                time.sleep((2.5 if rate else 1.5) * (i + 1))
+                time.sleep((4.0 if rate else 1.5) * (i + 1))
                 if i == 1 and not rate:                  # rate-limit par login mat karo — usse rok aur badhta hai
                     try:
                         self.login()
