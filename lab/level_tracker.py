@@ -440,6 +440,9 @@ HELP = ("🤖 Commands:\n/trade — aaj ke trader (Niyam A) ke saare trade + NET
 def trade_report():
     """GitHub PAPER/LIVE trader (Niyam A) ka aaj ka hisaab — JPG table + text."""
     sp = os.path.join(ROOT, "live", "mongre_level_state.json")
+    spl = os.path.join(ROOT, "live", "mongre_level_state_live.json")
+    if os.path.exists(spl) and (os.getenv("MONGRE_LEVEL_MODE", "PAPER").upper() == "LIVE" or not os.path.exists(sp)):
+        sp = spl                                   # GitHub LIVE chal raha ho to asli trade dikhao
     if not os.path.exists(sp):
         tg("Aaj abhi tak trader ka koi record nahi."); return
     st = json.load(open(sp, encoding="utf-8"))
