@@ -228,10 +228,13 @@ class Bot:
     def pick(self, fn):
         """Data call: data accounts me baari-baari + har account par candle call me 0.4s ka faasla (Angel limit 3/sec)."""
         pool = getattr(self, "dscs", None) or []
-        if fn not in ("getCandleData", "getMarketData", "ltpData") or not pool:
+        if fn not in ("getCandleData", "getMarketData", "ltpData"):
             return self.sc
-        self._rr = (getattr(self, "_rr", -1) + 1) % len(pool)
-        sc = pool[self._rr]
+        if pool:
+            self._rr = (getattr(self, "_rr", -1) + 1) % len(pool)
+            sc = pool[self._rr]
+        else:
+            sc = self.sc                          # PAPER: ek hi account — par usme bhi 0.4s ka faasla
         if fn == "getCandleData":
             last = getattr(sc, "_mongre_last", 0.0)
             gap = 0.4 - (time.time() - last)
@@ -773,7 +776,7 @@ class Bot:
             if len(cs) < 1:
                 continue
             k = cs[-1]
-            if n - k["t"] > timedelta(minutes=6, seconds=30):   # sirf abhi band hui candle
+            if n - k["t"] > timedelta(minutes=9, seconds=30):   # sirf abhi band hui candle (rate-limit/proxy der ke liye 9.5 min)
                 continue
             prev = cs[-2]["c"] if len(cs) >= 2 else k["o"]
             for trig, tgt in LEVELS:
