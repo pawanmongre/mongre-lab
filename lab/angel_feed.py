@@ -55,6 +55,7 @@ class Feed:
         self.lock = threading.Lock()
         self.ltp = {}            # key -> [px, ts, rx]
         self.cand = {}           # key -> {bucket: [o, h, l, c, last_ts]}
+        self.cand1 = {}          # key -> {1m bucket: [o, h, l, c, last_ts]} (subah ke 1-minute niyam ke liye, aakhri 6)
         self.sub = {}            # key -> since (is jod me kab se)
         self.known = {}          # key -> (ext, tok) — jo kabhi bhi jode (jod toote to sab dobara)
         self.rx_ext = {}         # ext -> aakhri receive time
@@ -200,6 +201,21 @@ class Feed:
                         c[2] = px
                     if ts >= c[4]:
                         c[3], c[4] = px, ts
+                b1 = int(ts // 60 * 60)                   # 1-minute candle
+                c1 = self.cand1.setdefault(k, {})
+                x = c1.get(b1)
+                if x is None:
+                    c1[b1] = [px, px, px, px, ts]
+                    if len(c1) > 8:
+                        for old in sorted(c1)[:-6]:
+                            c1.pop(old, None)
+                else:
+                    if px > x[1]:
+                        x[1] = px
+                    if px < x[2]:
+                        x[2] = px
+                    if ts >= x[4]:
+                        x[3], x[4] = px, ts
         except Exception:
             self.log("tick err " + traceback.format_exc()[-200:])
 
@@ -247,7 +263,8 @@ class Feed:
                  "off": dict(self.off), "bad_ts": self.bad_ts, "rx_ext": dict(self.rx_ext), "ex_hi": dict(self.ex_hi),
                  "ltp": dict(self.ltp), "sub": dict(self.sub) if self.connected else {},
                  "spot_avg": {m: self.day_avg(m) for m in MARKETS},
-                 "c": {k: [[b] + v[:4] for b, v in sorted(cc.items())[-8:]] for k, cc in self.cand.items()}}
+                 "c": {k: [[b] + v[:4] for b, v in sorted(cc.items())[-8:]] for k, cc in self.cand.items()},
+                 "c1": {k: [[b] + v[:4] for b, v in sorted(cc.items())[-6:]] for k, cc in self.cand1.items()}}
             day = {k: [[b] + v[:4] for b, v in sorted(cc.items())] for k, cc in self.cand.items()} if full else None
         tmp = os.path.join(self.dir, "state.json.tmp")
         json.dump(s, open(tmp, "w")); os.replace(tmp, os.path.join(self.dir, "state.json"))
