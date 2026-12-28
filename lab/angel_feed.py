@@ -7,10 +7,14 @@ Kyun: REST candle API (getCandleData) Angel ki "access rate" rok me fas raha tha
 nahi — ek baar jud kar har tick aata hai. Do feed saath chalte hain (A = ANGEL_RO_1, B = ANGEL_RO_2):
 ek ruke ya toote to trader dusre ka data leta hai (hot backup).
 
+Har token ki pehchaan "exchangeType:token" (2 = NSE F&O, 4 = BSE F&O, 1 = NSE index, 3 = BSE index).
+
 Likhta hai: live/feed_<NAME>/state.json (har 0.5 sec)
-  at    : kab likha (epoch sec)        ok    : jud hua aur 20 sec ke andar tick aaya
-  ltp   : {token: [bhaav, tick_time]}   sub   : {token: kab se lagataar jud kar dekh rahe (epoch)}
-  c     : {token: [[candle_start_epoch, open, high, low, close], ... aakhri 8]}
+  at     : kab likha (epoch sec)        ok   : jud hua aur 20 sec ke andar koi tick aaya
+  ltp    : {key: [bhaav, exchange_time, receive_time]}   (aakhri aaya tick)
+  sub    : {key: kab se is jod me lagataar dekh rahe}     (jod toote to khaali)
+  rx_ext : {exchangeType: aakhri tick kab aaya}           ex_hi: {exchangeType: sabse aage ka exchange_time}
+  c      : {key: [[candle_start_epoch, open, high, low, close], ... aakhri 8]}
 Aur live/feed_<NAME>/day.json (har 60 sec) — din bhar ki candles (record ke liye).
 Koi order nahi. Telegram nahi.
 """
@@ -24,6 +28,7 @@ import instruments
 IST = timezone(timedelta(hours=5, minutes=30))
 ROOT = os.path.dirname(HERE)
 EXT = {"NSE": 1, "NFO": 2, "BSE": 3, "BFO": 4}        # Angel WebSocket exchangeType
+FAM = {1: "N", 2: "N", 3: "B", 4: "B"}                  # samay-farq NSE/BSE alag naapo
 MARKETS = ("NIFTY", "SENSEX")
 N_STRIKES = int(os.getenv("FEED_STRIKES", "12"))       # ATM +-12 strike, CE + PE
 OPEN_T, CLOSE_T = (9, 14, 30), (15, 31, 0)
@@ -38,26 +43,35 @@ def hms(d):
     return (d.hour, d.minute, d.second)
 
 
+def key(ext, tok):
+    return f"{int(ext)}:{str(tok).strip()}"
+
+
 class Feed:
     def __init__(self, profile, name):
         self.profile, self.name = profile, name
         self.dir = os.path.join(ROOT, "live", f"feed_{name}")
         os.makedirs(self.dir, exist_ok=True)
         self.lock = threading.Lock()
-        self.ltp = {}            # tok -> [px, ts]
-        self.cand = {}           # tok -> {bucket: [o, h, l, c, last_ts]}
-        self.sub = {}            # tok -> since (is jode me kab se)
-        self.ext = {}            # tok -> exchangeType
-        self.spot = {}           # market -> index LTP
-        self.spot_t = {}         # market -> kab aaya
-        self.idx = {}            # index token -> market
+        self.ltp = {}            # key -> [px, ts, rx]
+        self.cand = {}           # key -> {bucket: [o, h, l, c, last_ts]}
+        self.sub = {}            # key -> since (is jod me kab se)
+        self.known = {}          # key -> (ext, tok) — jo kabhi bhi jode (jod toote to sab dobara)
+        self.rx_ext = {}         # ext -> aakhri receive time
+        self.ex_hi = {}          # ext -> sabse aage ka (sudhara hua) exchange time
+        self.spot, self.spot_t = {}, {}
+        self.idx = {}            # index key -> market
+        self.offs = {"N": [], "B": []}
+        self.off = {"N": 0.0, "B": 0.0}
+        self.bad_ts = 0
         self.last_tick = 0.0
+        self.conn_at = 0.0
         self.ticks = 0
         self.connected = False
         self.sws = None
         self.sess = None
         self.reconnects = 0
-        self.offs, self.off, self.bad_ts = [], 0.0, 0
+        self.load_day()
 
     # ───────── log ─────────
     def log(self, msg):
@@ -69,6 +83,17 @@ class Feed:
         except Exception:
             pass
 
+    def load_day(self):
+        """Aaj ki pichhli candles (restart se pehle ki) — record mit na jaaye."""
+        try:
+            d = json.load(open(os.path.join(self.dir, "day.json")))
+            if d.get("day") == now().strftime("%Y-%m-%d"):
+                for k, rows in (d.get("c") or {}).items():
+                    self.cand[k] = {int(r[0]): [r[1], r[2], r[3], r[4], 0.0] for r in rows}
+                self.log(f"aaj ki pichhli candles li: {len(self.cand)} token")
+        except Exception:
+            pass
+
     # ───────── login ─────────
     def login(self):
         import pyotp
@@ -76,8 +101,8 @@ class Feed:
         k = {f: os.getenv(f"{self.profile}_{f}") for f in ("API_KEY", "CLIENT_CODE", "PASSWORD", "TOTP_SECRET")}
         if not all(k.values()):
             raise RuntimeError(f"{self.profile}: secrets nahi")
-        sc = SmartConnect(api_key=k["API_KEY"])
         logging.disable(logging.CRITICAL)
+        sc = SmartConnect(api_key=k["API_KEY"])
         r = sc.generateSession(k["CLIENT_CODE"], k["PASSWORD"], pyotp.TOTP(k["TOTP_SECRET"]).now())
         if not r or not r.get("status"):
             raise RuntimeError(f"{self.profile}: login fail {str((r or {}).get('message', ''))[:60]}")
@@ -87,82 +112,91 @@ class Feed:
 
     # ───────── tokens ─────────
     def want_tokens(self):
-        """Index + har market ke ATM +-N CE/PE. Naye token jodte jaao, hatao mat (khule trade ka token bana rahe)."""
+        """{key: (ext, tok)}: index + har market ke ATM +-N CE/PE."""
         out = {}
         for m in MARKETS:
             ex, tok = instruments.index_token(m)
-            out[str(tok)] = EXT[ex]
-            self.idx[str(tok)] = m
+            k = key(EXT[ex], tok)
+            out[k] = (EXT[ex], str(tok))
+            self.idx[k] = m
             sp = self.spot.get(m)
             if not sp:
                 continue
             _, ch = instruments.nearest_chain(m, sp, N_STRIKES)
             for o in ch:
-                out[str(o["t"])] = EXT.get(o["x"], 2)
+                e = EXT.get(o["x"], 2)
+                out[key(e, o["t"])] = (e, str(o["t"]))
         return out
 
-    def subscribe(self, toks):
-        """toks: {token: exchangeType}. 50-50 ke tukdon me, LTP mode."""
-        if not toks or self.sws is None:
+    def subscribe(self, items):
+        """items: {key: (ext, tok)}. 50-50 ke tukdon me, LTP mode."""
+        sws = self.sws
+        if not items or sws is None or not self.connected:
             return
         by = {}
-        for t, e in toks.items():
+        for k, (e, t) in items.items():
             by.setdefault(e, []).append(t)
         t0 = time.time()
         for e, lst in by.items():
             for i in range(0, len(lst), 50):
-                self.sws.subscribe(f"mg{self.name[:1]}{int(t0 * 10) % 10 ** 7:07d}", 1, [{"exchangeType": e, "tokens": lst[i:i + 50]}])
+                sws.subscribe(f"mg{self.name[:1]}{int(t0 * 10) % 10 ** 7:07d}", 1, [{"exchangeType": e, "tokens": lst[i:i + 50]}])
                 time.sleep(0.2)
         with self.lock:
-            for t, e in toks.items():
-                self.ext[t] = e
-                self.sub[t] = t0
-        self.log(f"subscribe {len(toks)} token (kul {len(self.sub)})")
+            if self.sws is not sws or not self.connected:   # beech me jod badal gaya — ye purane jod ka tha
+                return
+            for k, v in items.items():
+                self.sub[k] = t0
+                self.known[k] = v
+        self.log(f"subscribe {len(items)} token (kul {len(self.sub)})")
 
     # ───────── ticks ─────────
     def on_tick(self, wsapp, d):
         try:
-            tok = str(d.get("token", "")).strip()
+            ext = int(d.get("exchange_type") or 0)
+            k = key(ext, d.get("token", ""))
             px = float(d.get("last_traded_price") or 0) / 100.0
             ts = float(d.get("exchange_timestamp") or 0) / 1000.0
-            if not tok or px <= 0 or ts <= 0:
+            if ext not in FAM or px <= 0 or ts <= 0:
                 return
             rx = time.time()
+            fam = FAM[ext]
             with self.lock:
                 self.last_tick = rx
                 self.ticks += 1
-                if tok in self.idx:                       # index ke tick lagataar aate — inse samay ka farq naapo
-                    self.offs.append(ts - rx)
-                    self.offs = self.offs[-25:]
-                    md = sorted(self.offs)[len(self.offs) // 2]
-                    self.off = md if abs(md) > 600 else 0.0   # exchange time kisi aur timezone me ho to sudhaar
-                ts -= self.off
+                self.rx_ext[ext] = rx
+                if k in self.idx:                         # index ke tick lagataar — inse samay ka farq naapo
+                    o = self.offs[fam]
+                    o.append(ts - rx)
+                    del o[:-25]
+                    md = sorted(o)[len(o) // 2]
+                    self.off[fam] = md if abs(md) > 600 else 0.0   # exchange time kisi aur timezone me ho to sudhaar
+                ts -= self.off[fam]
                 if ts > rx + STALE_TS:                    # bhavishya ka samay?! -> receive time
                     ts = rx; self.bad_ts += 1
-                old = self.ltp.get(tok)
-                if old is None or ts >= old[1]:
-                    self.ltp[tok] = [px, ts, rx]
-                if tok in self.idx:
-                    self.spot[self.idx[tok]] = px
-                    self.spot_t[self.idx[tok]] = rx
+                self.ltp[k] = [px, ts, rx]                # aakhri aaya tick hi LTP
+                if k in self.idx:
+                    m = self.idx[k]
+                    self.spot[m] = px; self.spot_t[m] = rx
                     return
                 if ts < rx - STALE_TS:                    # jodte waqt ka purana bhaav (snapshot) — candle me nahi
                     return
+                if ts > self.ex_hi.get(ext, 0):
+                    self.ex_hi[ext] = ts
                 dt = datetime.fromtimestamp(ts, IST)
                 if not ((9, 15, 0) <= hms(dt) < (15, 30, 0)):
                     return
-                b = int(ts // 300 * 300)          # IST +5:30 bhi 5 min ka gunak — epoch par hi 5m khana
-                cc = self.cand.setdefault(tok, {})
-                k = cc.get(b)
-                if k is None:
+                b = int(ts // 300 * 300)                  # IST +5:30 bhi 5 min ka gunak — epoch par hi 5m khana
+                cc = self.cand.setdefault(k, {})
+                c = cc.get(b)
+                if c is None:
                     cc[b] = [px, px, px, px, ts]
                 else:
-                    if px > k[1]:
-                        k[1] = px
-                    if px < k[2]:
-                        k[2] = px
-                    if ts >= k[4]:
-                        k[3], k[4] = px, ts
+                    if px > c[1]:
+                        c[1] = px
+                    if px < c[2]:
+                        c[2] = px
+                    if ts >= c[4]:
+                        c[3], c[4] = px, ts
         except Exception:
             self.log("tick err " + traceback.format_exc()[-200:])
 
@@ -171,10 +205,10 @@ class Feed:
         with self.lock:
             ok = self.connected and (time.time() - self.last_tick) < 20
             s = {"at": time.time(), "ok": ok, "name": self.name, "ticks": self.ticks, "reconnects": self.reconnects,
-                 "off": self.off, "bad_ts": self.bad_ts,
+                 "off": dict(self.off), "bad_ts": self.bad_ts, "rx_ext": dict(self.rx_ext), "ex_hi": dict(self.ex_hi),
                  "ltp": dict(self.ltp), "sub": dict(self.sub) if self.connected else {},
-                 "c": {t: [[b] + v[:4] for b, v in sorted(cc.items())[-8:]] for t, cc in self.cand.items()}}
-            day = {t: [[b] + v[:4] for b, v in sorted(cc.items())] for t, cc in self.cand.items()} if full else None
+                 "c": {k: [[b] + v[:4] for b, v in sorted(cc.items())[-8:]] for k, cc in self.cand.items()}}
+            day = {k: [[b] + v[:4] for b, v in sorted(cc.items())] for k, cc in self.cand.items()} if full else None
         tmp = os.path.join(self.dir, "state.json.tmp")
         json.dump(s, open(tmp, "w")); os.replace(tmp, os.path.join(self.dir, "state.json"))
         if day is not None:
@@ -196,25 +230,30 @@ class Feed:
 
     # ───────── connection ─────────
     def on_open(self, wsapp):
-        self.connected = True
+        with self.lock:
+            self.connected = True
+            self.conn_at = time.time()
+            sws = self.sws
         self.log("WebSocket juda")
-        threading.Thread(target=self.after_open, daemon=True).start()
+        threading.Thread(target=self.after_open, args=(sws,), daemon=True).start()
 
-    def after_open(self):
+    def after_open(self, sws):
         try:
-            with self.lock:
-                self.sub = {}               # naya jod — pehle ka lagataar-dekhna toot gaya
-            idx = {t: e for t, e in self.want_tokens().items() if t in self.idx}
+            idx = {k: v for k, v in self.want_tokens().items() if k in self.idx}
             self.subscribe(idx)
             for _ in range(30):            # index ka bhaav aaye to option chain bane
-                if all(self.spot.get(m) for m in MARKETS):
+                if all(self.spot.get(m) for m in MARKETS) or self.sws is not sws:
                     break
                 time.sleep(0.5)
+            if self.sws is not sws:
+                return
             if not all(self.spot.get(m) for m in MARKETS):
                 self.rest_spot()
             with self.lock:
                 cur = set(self.sub)
-            self.subscribe({t: e for t, e in self.want_tokens().items() if t not in cur})
+                allk = dict(self.known)
+            allk.update(self.want_tokens())                # pehle jude sab (khule trade ke) + abhi ke ATM
+            self.subscribe({k: v for k, v in allk.items() if k not in cur})
         except Exception:
             self.log("subscribe err " + traceback.format_exc()[-300:])
 
@@ -241,8 +280,10 @@ class Feed:
         self.log(f"WebSocket error {str(a)[:150]}")
 
     def run_once(self):
+        import websocket
         from SmartApi.smartWebSocketV2 import SmartWebSocketV2
         logging.disable(logging.CRITICAL)
+        websocket.setdefaulttimeout(15)                    # atka handshake hamesha ke liye na roke
         SmartWebSocketV2.input_request_dict = {}          # library ka class-level dict — purane jod ka bacha saaf
         s = self.sess
         sws = SmartWebSocketV2(s["jwt"], s["key"], s["client"], s["feed"], max_retry_attempt=0)
@@ -251,8 +292,12 @@ class Feed:
         sws.on_data = self.on_tick
         sws.on_error = self.on_error
         sws.on_close = self.on_close
-        self.sws = sws
-        self.last_tick = time.time()
+        with self.lock:                                    # naya jod: purane jod ka 'since' aur ok mita do
+            self.connected = False
+            self.sub = {}
+            self.last_tick = 0.0
+            self.conn_at = time.time()
+            self.sws = sws
         sws.connect()                                      # band hone tak yahin
 
     def watchdog(self):
@@ -264,7 +309,8 @@ class Feed:
             try:
                 n = now()
                 live = (9, 15, 30) <= hms(n) < (15, 30, 0)
-                if self.connected and live and time.time() - self.last_tick > 20:
+                quiet = time.time() - max(self.last_tick, self.conn_at)
+                if self.connected and live and quiet > 20:
                     self.log("20 sec se koi tick nahi — jod dobara")
                     self.connected = False
                     try:
@@ -287,11 +333,12 @@ class Feed:
                             self.spot_t[m] = time.time()
                     with self.lock:
                         cur = set(self.sub)
-                    new = {t: e for t, e in self.want_tokens().items() if t not in cur}
+                    new = {k: v for k, v in self.want_tokens().items() if k not in cur}
                     if new:
                         self.subscribe(new)
                 if int(time.time()) % 60 < 2:
-                    self.log(f"tick {self.ticks} | token {len(self.sub)} | jod {'haan' if self.connected else 'nahi'} | spot {self.spot} | samay-farq {self.off:.0f}s, galat-samay {self.bad_ts}")
+                    self.log(f"tick {self.ticks} | token {len(self.sub)} | jod {'haan' if self.connected else 'nahi'} | "
+                             f"spot {self.spot} | samay-farq {self.off} | galat-samay {self.bad_ts}")
             except Exception:
                 self.log("watchdog err " + traceback.format_exc()[-200:])
 
@@ -316,7 +363,9 @@ class Feed:
             except Exception as e:
                 fails += 1
                 self.log(f"jod fail ({fails}) {str(e)[:150]}")
-            self.connected = False
+            with self.lock:
+                self.connected = False
+                self.sub = {}
             self.reconnects += 1
             quick = quick + 1 if time.time() - c0 < 90 else 0   # 90 sec se kam chala jod = jaldi toota
             wait = min(120, 5 * 2 ** min(quick, 5)) if quick else 5

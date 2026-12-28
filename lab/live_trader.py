@@ -50,7 +50,9 @@ ENTRY_BUF = 0.50        # LIMIT BUY = LTP + 0.50 (bharne ke liye)
 SHARE_WAIT = int(os.getenv("MONGRE_SHARE_WAIT", "30"))  # candle band hone ke baad tracker (data hub) ka max intezaar (sec), phir khud fetch
 DATA_FNS = ("getCandleData", "getMarketData", "ltpData")
 FEED_ON = os.getenv("MONGRE_FEED", "1") == "1"            # Angel WebSocket feed (angel_feed.py) se LTP + 5m candle
-FEED_SETTLE = 2.0       # candle band hone ke itne sec baad feed ki candle pakki maano (aakhri tick pahunch jaaye)
+FEED_SETTLE = 2.0       # candle band hone ke baad scan kab (+3s); candle tabhi pakki jab stream us segment me close ke aage nikal chuka ho
+FEXT = {"NSE": 1, "NFO": 2, "BSE": 3, "BFO": 4}         # feed ka exchangeType
+REST_AFTER = 20         # feed na ho to REST candle candle-band ke itne sec baad (Angel ki candle tab taiyar)
 PRE_MARGIN = float(os.getenv("MONGRE_PRE_MARGIN", "4.0"))   # namoone aur asli close me farq ki gunjaish (point)
 DATA_GAP = {"getCandleData": 0.75, "getMarketData": 0.35, "ltpData": 0.35}   # har account par faasla (Angel: candle 3/sec, LTP 10/sec)
 # Der se pakda signal: LTP agle level ke andar (trigger se MAX_CHASE tak) ho to us level par entry. PAPER me chalu; LIVE sirf MONGRE_LEVEL_JUMP_LIVE=1 par
@@ -345,15 +347,26 @@ class Bot:
         self._feed, self._feed_t = (best[1] if best else None), time.time()
         return self._feed
 
-    def ltps(self, opts):
+    @staticmethod
+    def fkey(o):
+        return f"{FEXT.get(o['seg'], 2)}:{o['t']}"
+
+    def seg_live(self, f, o, age=5.0):
+        """Feed me is option ke segment (NSE F&O / BSE F&O) ka tick 'age' sec ke andar aaya?"""
+        return time.time() - float((f.get("rx_ext") or {}).get(str(FEXT.get(o["seg"], 2)), 0)) < age
+
+    def ltps(self, opts, fresh=None):
+        """LTP: live feed se (koi API call nahi), shart: token isi jod me aaya, segment ka stream 5 sec ke andar chalu,
+        aur fresh diya ho to us token ka tick 'fresh' sec ke andar. Warna us token ka bhaav REST se."""
         out = {}
         f = self.feed()
-        if f:                                          # live feed se — koi API call nahi
-            L, S = f.get("ltp") or {}, f.get("sub") or {}
+        if f:
+            L, S, t = f.get("ltp") or {}, f.get("sub") or {}, time.time()
             for o in opts:
-                v, since = L.get(str(o["t"])), S.get(str(o["t"]))
-                # sirf isi jod me aaya bhaav (purane jod ka bacha nahi); token juda na ho to API se
-                if v and since is not None and len(v) >= 3 and v[2] >= since - 1:
+                k = self.fkey(o)
+                v, since = L.get(k), S.get(k)
+                if v and since is not None and len(v) >= 3 and v[2] >= since - 1 and self.seg_live(f, o) \
+                        and (fresh is None or t - v[2] <= fresh):
                     out[o["t"]] = float(v[0])
             opts = [o for o in opts if o["t"] not in out]
             if not opts:
@@ -397,19 +410,24 @@ class Bot:
         except Exception:
             return None
 
+    def feed_ok_token(self, f, o, want):
+        """Token pichhli candle shuru hone se pehle se isi jod me lagataar dekha ja raha, aur is jod me uska tick aaya."""
+        k = self.fkey(o)
+        since = (f.get("sub") or {}).get(k)
+        v = (f.get("ltp") or {}).get(k)
+        return since is not None and since <= want.timestamp() - 300 and v is not None and len(v) >= 3 and v[2] >= since - 1
+
     def feed_candles(self, o, want):
-        """Feed ki 5m candle (sirf band ho chuki). Token kam se kam pichhli candle shuru hone se pehle se
-        lagataar dekha ja raha ho (tabhi pichhla close aur abhi ka close dono pakke). Warna None."""
+        """Feed ki 5m candle (sirf band ho chuki). Pakki tab: token lagataar dekha gaya (feed_ok_token) aur
+        us segment ka stream candle-band ke samay se aage nikal chuka (aakhri tick aa chuke). Warna None."""
         f = self.feed()
-        if not f:
+        if not f or not self.feed_ok_token(f, o, want):
             return None
-        tok = str(o["t"])
-        since = (f.get("sub") or {}).get(tok)
         close_ts = (want + timedelta(minutes=5)).timestamp()
-        if since is None or since > want.timestamp() - 300 or f.get("at", 0) < close_ts + FEED_SETTLE:
-            return None
+        if float((f.get("ex_hi") or {}).get(str(FEXT.get(o["seg"], 2)), 0)) < close_ts:
+            return None                                  # stream abhi close tak nahi pahuncha
         out = []
-        for b, op, hi, lo, cl in (f.get("c") or {}).get(tok) or []:
+        for b, op, hi, lo, cl in (f.get("c") or {}).get(self.fkey(o)) or []:
             if b + 300 <= close_ts:
                 out.append({"t": datetime.fromtimestamp(b, IST), "o": op, "h": hi, "l": lo, "c": cl})
         return out
@@ -612,7 +630,7 @@ class Bot:
         return None
 
     def try_entry(self, o, trig, tgt, close_px, ltp, conf=None, ckey=None, fresh=None):
-        fl = fresh if fresh is not None else self.ltps([o]).get(o["t"])   # order se theek pehle taaza LTP
+        fl = fresh if fresh is not None else self.ltps([o], fresh=5).get(o["t"])   # order se theek pehle taaza LTP (5 sec ke andar ka)
         ltp = fl if fl else ltp
         if ltp is not None and (ltp >= tgt or ltp > close_px + MAX_CHASE):
             why = f"LTP {ltp:.2f} target {tgt} ke upar nikal chuka" if ltp >= tgt else \
@@ -703,7 +721,7 @@ class Bot:
     def manage(self):
         if not self.st["positions"]:
             return
-        lt = self.ltps([p["o"] for p in self.st["positions"]])
+        lt = self.ltps([p["o"] for p in self.st["positions"]], fresh=15)
         try:   # har poll ka LTP save — baad me paper vs backtest exact milaan ke liye
             n_ = now()
             with open(os.path.join(HERE, f"ltp_path_{n_:%Y-%m-%d}.csv"), "a") as f:
@@ -742,19 +760,45 @@ class Bot:
                     self.tg(f"⚠ SL order {stt} {p['o']['s']} ({x.get('text')}) — naya SL laga raha hoon")
                     p["sl_oid"] = self.place(p["o"], "SELL", p["qty"], tick(p["sl"] - SL_LIMIT_GAP), sl_trigger=p["sl"])
                 elif ltp < p["sl"] - SL_LIMIT_GAP:
-                    # gap: SL-LIMIT ke neeche chala gaya, order atka — cancel karke LIMIT sell
-                    p["gap_n"] = p.get("gap_n", 0) + 1
-                    if p["gap_n"] >= 3:
-                        self.cancel(p["sl_oid"], "STOPLOSS")
-                        oid = self.place(p["o"], "SELL", p["qty"], tick(max(0.05, ltp - EXIT_BUF)))
-                        for _ in range(10):
+                    # gap: bhaav SL-LIMIT ke neeche, order atka. 6 sec lagataar aisa rahe tabhi — aur taaza order book
+                    # se pakka karke: SL bhar chuka ho to wahi; cancel hone ki pushti + position bachi ho tabhi naya SELL
+                    p.setdefault("gap_t", time.time())
+                    if time.time() - p["gap_t"] >= 6:
+                        fb = self.call("orderBook") or {}
+                        self._book, self._book_t = fb, time.time()
+                        x2 = self.order_status(p["sl_oid"], fb) or {}
+                        if str(x2.get("status", "")).lower() == "complete":
+                            exit_px = float(x2.get("averageprice") or p["sl"])
+                        else:
+                            self.cancel(p["sl_oid"], "STOPLOSS")
                             time.sleep(1)
-                            y = self.order_status(oid) or {}
-                            if str(y.get("status", "")).lower() == "complete":
-                                exit_px = float(y.get("averageprice") or ltp); break
-                        if exit_px is None:
-                            self.tg(f"⚠⚠ GAP EXIT NAHI BHARA {p['o']['s']} — TURANT APP SE BECHIYE")
-                            p["sl_oid"] = oid
+                            fb = self.call("orderBook") or {}
+                            self._book, self._book_t = fb, time.time()
+                            x3 = self.order_status(p["sl_oid"], fb) or {}
+                            s3 = str(x3.get("status", "")).lower()
+                            done = int(float(x3.get("filledshares") or 0))
+                            nq = self.net_qty(p["o"]["t"], max_age=0)
+                            left = p["qty"] - done if nq is None else min(p["qty"] - done, max(0, nq))
+                            if s3 == "complete" or (s3 == "cancelled" and left <= 0):
+                                exit_px = float(x3.get("averageprice") or p["sl"])
+                            elif s3 == "cancelled":                 # cancel pakka (order book se) — bacha hua becho
+                                oid = self.place(p["o"], "SELL", left, tick(max(0.05, ltp - EXIT_BUF)))
+                                for _ in range(10):
+                                    time.sleep(1)
+                                    y = self.order_status(oid) or {}
+                                    if str(y.get("status", "")).lower() == "complete":
+                                        px2 = float(y.get("averageprice") or ltp)
+                                        a1 = float(x3.get("averageprice") or 0)
+                                        exit_px = (a1 * done + px2 * left) / (done + left) if done else px2
+                                        break
+                                if exit_px is None:
+                                    self.tg(f"⚠⚠ GAP EXIT NAHI BHARA {p['o']['s']} — TURANT APP SE BECHIYE")
+                                    p["sl_oid"] = oid
+                            else:
+                                self.tg(f"⚠ GAP: {p['o']['s']} SL order '{s3 or '?'}', position {nq} — pakka nahi, 6 sec baad dobara jaanch")
+                                p["gap_t"] = time.time()
+                else:
+                    p.pop("gap_t", None)                 # bhaav wapas aaya — gap ki ginti shuru se
             elif ltp <= p["sl"]:
                 exit_px = min(p["sl"], ltp)      # PAPER: trigger ya us waqt ka LTP, jo kam ho
             if exit_px is not None:
@@ -857,7 +901,7 @@ class Bot:
         self.save()
 
     def exit_now(self, p, why):
-        lt = self.ltps([p["o"]])
+        lt = self.ltps([p["o"]], fresh=5)
         ltp = lt.get(p["o"]["t"])
         if ltp is None:
             return
@@ -879,7 +923,7 @@ class Bot:
         self.close(p, ltp, why)
 
     def square_off(self):
-        lt = self.ltps([p["o"] for p in self.st["positions"]]) if self.st["positions"] else {}
+        lt = self.ltps([p["o"] for p in self.st["positions"]], fresh=5) if self.st["positions"] else {}
         for p in list(self.st["positions"]):
             ltp = lt.get(p["o"]["t"], p["sl"])
             if self.mode == "LIVE":
@@ -920,37 +964,51 @@ class Bot:
                 return any(c > tr - M and p0 <= tr + M and c < tg + M for tr, tg in LEVELS)
             return BAND[0] <= c <= BAND[1] and any(tr - M <= c < tg + M for tr, tg in LEVELS)
         f = self.feed()
-        if f:                                      # feed ki candle pakki hone tak (band + 2 sec) ruko, max 5 sec
-            for _ in range(20):
-                if (self.feed() or {}).get("at", 0) >= close_ts + FEED_SETTLE:
+        if f:                                      # dono segment ka stream close ke aage nikle (max 8 sec)
+            for _ in range(32):
+                ff = self.feed() or {}
+                hi = ff.get("ex_hi") or {}
+                if all(float(hi.get(str(FEXT[sg]), 0)) >= close_ts for sg in {o["seg"] for o in allo}):
                     break
                 time.sleep(0.25)
             f = self.feed() or f
-        fsub = (f or {}).get("sub") or {}
-        ffull = {t for t, since in fsub.items() if since <= want.timestamp() - 300}
-        cand = [o for o in allo if str(o["t"]) in ffull or maybe(o)]
+        ffull = {self.fkey(o) for o in allo if f and self.feed_ok_token(f, o, want)}
+        cand = [o for o in allo if self.fkey(o) in ffull or maybe(o)]
         self._feedn = 0
-        self._pre_note = (f"feed {f.get('name')} {len([o for o in allo if str(o['t']) in ffull])}/{len(allo)}" if f else "feed nahi") + \
+        self._pre_note = (f"feed {f.get('name')} {len(ffull)}/{len(allo)}" if f else "feed nahi") + \
             f", namoona {'haan' if pre else 'nahi'}/{'haan' if prv else 'nahi'}"
         pending = list(cand)
-        idle = 0
+        last_m = time.time()
+
+        def keep_managing():
+            nonlocal last_m
+            if self.st["positions"] and time.time() - last_m >= 2:
+                try:
+                    self.manage()                         # scan ke beech bhi khule trade sambhalo (SL / trail / gap)
+                except Exception:
+                    log(traceback.format_exc())
+                last_m = time.time()
         while pending:
-            moved = False
             for o in list(pending):
-                cs = self.candles(o, want=want, wait=False)      # jo option hub ne la diya, wo pehle
-                if cs is None:
-                    continue
-                pending.remove(o); moved = True
-                self.eval_signal(o, cs, n, lt)
-            if pending and not moved:
-                idle += 1
-                if self.st["positions"] and idle % 4 == 0:
-                    try:
-                        self.manage()                            # intezaar me bhi khule trade sambhalo
-                    except Exception:
-                        log(traceback.format_exc())
+                if self.fkey(o) in ffull:
+                    cs = self.feed_candles(o, want)      # feed wale token: sirf feed (REST nahi)
+                    if cs is None:
+                        if time.time() > close_ts + REST_AFTER:
+                            pending.remove(o)            # feed close tak nahi pahuncha — is baar chhodo
+                        continue
+                    self._feedn += 1
                 else:
-                    time.sleep(0.5)
+                    if time.time() < close_ts + REST_AFTER:
+                        continue                         # REST candle Angel par +20s ke baad taiyar
+                    cs = self.candles(o, want=want, wait=False)
+                    if cs is None:
+                        continue
+                pending.remove(o)
+                self.eval_signal(o, cs, n, lt)
+                keep_managing()
+            if pending:
+                keep_managing()
+                time.sleep(0.25)
         self.save()
         log(f"SCAN {want + timedelta(minutes=5):%H:%M} cand {len(cand)}/{len(allo)} ({self._pre_note}) | {time.time() - t0:.1f}s | feed se {self._feedn} | API se {self._direct} | API {self.api_stats()}")
 
@@ -1099,7 +1157,7 @@ class Bot:
             if ENTRY_FROM <= hm < ENTRY_TILL and 0 < (nb - n).total_seconds() <= 6 and self._pre_for != nb:
                 self._pre_for = nb
                 self.pre_sample(nb)
-            if ENTRY_FROM <= hm < ENTRY_TILL and n.second >= (FEED_SETTLE + 1 if self.feed() else 20) and slot != last5:
+            if ENTRY_FROM <= hm < ENTRY_TILL and n.second >= (FEED_SETTLE + 1 if self.feed() else REST_AFTER) and slot != last5:
                 last5 = slot
                 try:
                     self.check_signals()
