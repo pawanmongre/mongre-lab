@@ -2,7 +2,7 @@ name: Daily data archive (1m candles + paper trades)
 
 on:
   schedule:
-    - cron: "17 10 * * 1-5"      # 15:47 IST
+    - cron: "2 10 * * 1-5"       # 15:32 IST — archive + P85 din ki jaanch report
   workflow_dispatch:
     inputs:
       day:
@@ -68,6 +68,14 @@ jobs:
         run: |
           D=$(ls arch/archive | sort | tail -1)
           python lab/reconcile.py arch/archive $D || true
+      - name: P85 din ki jaanch (report + Telegram)
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID:   ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          D="${{ github.event.inputs.day }}"; [ -z "$D" ] && D=$(TZ=Asia/Kolkata date +%F)
+          [ -f "arch/archive/$D/candles_1m.csv.gz" ] || { echo "aaj ka data nahi ($D) — report nahi"; exit 0; }
+          python lab/daily_review.py arch/archive $D > /dev/null 2>&1 && echo "review ok $D" || echo "review fail"
       - name: Commit
         run: |
           cd arch
